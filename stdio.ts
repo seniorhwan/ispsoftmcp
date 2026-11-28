@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
 import { buildStandardizedError } from './src/ispsoft/mcpProtocol.js';
-import { MAX_RPC_BATCH_SIZE, RpcMessage, handleSingleRpc } from './src/ispsoft/mcpServer.js';
+import { MAX_RPC_BATCH_SIZE, RpcMessage, handleSingleRpcAsync } from './src/ispsoft/mcpServer.js';
+import { shutdownAllModbusTcpServers } from './src/ispsoft/modbusTcp.js';
 import { shutdownAllSimulators } from './src/ispsoft/simulator.js';
 import { seedDefaultWorkspace } from './src/ispsoft/workspace.js';
 
@@ -68,6 +69,8 @@ function emitFramingError(code: number, errorCode: 'PROTOCOL_PARSE_ERROR' | 'PRO
   });
 }
 
+let dispatchQueue: Promise<void> = Promise.resolve();
+
 function dispatchRawJson(jsonText: string): void {
   const trimmed = jsonText.trim();
   if (!trimmed) return;
@@ -80,33 +83,41 @@ function dispatchRawJson(jsonText: string): void {
     return;
   }
 
-  if (Array.isArray(parsed)) {
-    if (parsed.length === 0) {
-      emitFramingError(-32600, 'PROTOCOL_INVALID_REQUEST', 'Invalid empty JSON-RPC batch');
-      return;
-    }
-    if (parsed.length > MAX_RPC_BATCH_SIZE) {
-      emitFramingError(
-        -32600,
-        'RESOURCE_LIMIT',
-        `JSON-RPC batch size (${parsed.length}) exceeds maximum allowed (${MAX_RPC_BATCH_SIZE})`,
-      );
-      return;
-    }
-    const responses = parsed
-      .map((item) => handleSingleRpc(item as RpcMessage, { requestId: reqId }))
-      .filter((r) => r.status !== 204 && r.body !== null)
-      .map((r) => r.body!);
-    if (responses.length > 0) {
-      writeMessage(responses);
-    }
-    return;
-  }
+  dispatchQueue = dispatchQueue
+    .then(async () => {
+      if (Array.isArray(parsed)) {
+        if (parsed.length === 0) {
+          emitFramingError(-32600, 'PROTOCOL_INVALID_REQUEST', 'Invalid empty JSON-RPC batch');
+          return;
+        }
+        if (parsed.length > MAX_RPC_BATCH_SIZE) {
+          emitFramingError(
+            -32600,
+            'RESOURCE_LIMIT',
+            `JSON-RPC batch size (${parsed.length}) exceeds maximum allowed (${MAX_RPC_BATCH_SIZE})`,
+          );
+          return;
+        }
+        const responses: Record<string, unknown>[] = [];
+        for (const item of parsed) {
+          const r = await handleSingleRpcAsync(item as RpcMessage, { requestId: reqId });
+          if (r.status !== 204 && r.body !== null) responses.push(r.body);
+        }
+        if (responses.length > 0) {
+          writeMessage(responses);
+        }
+        return;
+      }
 
-  const outcome = handleSingleRpc(parsed as RpcMessage, { requestId: reqId });
-  if (outcome.status !== 204 && outcome.body !== null) {
-    writeMessage(outcome.body);
-  }
+      const outcome = await handleSingleRpcAsync(parsed as RpcMessage, { requestId: reqId });
+      if (outcome.status !== 204 && outcome.body !== null) {
+        writeMessage(outcome.body);
+      }
+    })
+    .catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      emitFramingError(-32603, 'PROTOCOL_INVALID_REQUEST', `Internal stdio dispatch error: ${msg}`);
+    });
 }
 
 function processBuffer(): void {
@@ -177,6 +188,7 @@ function processBuffer(): void {
 }
 
 const cleanupAndExit = () => {
+  shutdownAllModbusTcpServers();
   shutdownAllSimulators();
   process.exit(0);
 };
@@ -221,7 +233,7 @@ process.stdin.on('end', () => {
     dispatchRawJson(buffer.toString('utf8'));
     buffer = Buffer.alloc(0);
   }
-  cleanupAndExit();
+  dispatchQueue.finally(cleanupAndExit);
 });
 process.on('SIGTERM', cleanupAndExit);
 process.on('SIGINT', cleanupAndExit);

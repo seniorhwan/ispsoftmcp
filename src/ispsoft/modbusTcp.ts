@@ -1,0 +1,834 @@
+import net from 'node:net';
+import { decodeContainer, inspectContainer } from './containers.js';
+import { mapDevice, reverseMapModbus } from './dvpModbus.js';
+import { readDeviceInitFromSource, readRetainConfigFromSource } from './hwConfig.js';
+import { FileTransformError, decodeCodepage } from './limits.js';
+import { runSimModbusProbe } from './simulator.js';
+import { normalizeVirtualPath, readFileBuffer, writeFileBuffer } from './workspace.js';
+
+// =============================================================================
+// 1. Network Target Allowlist & 3-Layer Live Hardware Write Gate
+// =============================================================================
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  'metadata.google.internal',
+  'metadata',
+  '169.254.169.254',
+  '100.100.100.200',
+  '0.0.0.0',
+  '::',
+]);
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+function isLinkLocalOrBlocked(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (BLOCKED_METADATA_HOSTS.has(h)) return true;
+  if (h.startsWith('169.254.') || h.startsWith('fe80:')) return true;
+  return false;
+}
+
+function matchesAllowlistEntry(host: string, entry: string): boolean {
+  const h = host.trim().toLowerCase();
+  const e = entry.trim().toLowerCase();
+  if (!e) return false;
+  if (h === e) return true;
+  // Support simple /24 IPv4 CIDR prefix e.g. 192.168.1.0/24
+  const cidr24 = /^(\d+\.\d+\.\d+)\.\d+\/24$/.exec(e);
+  if (cidr24 && h.startsWith(`${cidr24[1]}.`)) return true;
+  const cidr16 = /^(\d+\.\d+)\.\d+\.\d+\/16$/.exec(e);
+  if (cidr16 && h.startsWith(`${cidr16[1]}.`)) return true;
+  return false;
+}
+
+export function validatePlcTargetHost(host: string, port: number): { host: string; port: number; isLoopback: boolean } {
+  const cleanHost = String(host ?? '').trim();
+  if (!cleanHost || cleanHost.length > 253 || /[\s/\\@]/.test(cleanHost)) {
+    throw new FileTransformError(`Invalid PLC host "${host}"`);
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new FileTransformError(`Invalid Modbus TCP port "${port}" (must be 1..65535)`);
+  }
+  if (isLinkLocalOrBlocked(cleanHost)) {
+    throw new FileTransformError(
+      `Target host "${cleanHost}" is blocked by network safety policy (link-local/metadata/unspecified addresses are prohibited).`,
+    );
+  }
+  if (isLoopbackHost(cleanHost)) {
+    return { host: cleanHost, port, isLoopback: true };
+  }
+  const allowRaw = process.env.ISPSOFT_ALLOWED_PLC_HOSTS ?? '';
+  const allowList = allowRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (allowList.length === 0 || !allowList.some((entry) => matchesAllowlistEntry(cleanHost, entry))) {
+    throw new FileTransformError(
+      `Non-loopback PLC host "${cleanHost}" is not in ISPSOFT_ALLOWED_PLC_HOSTS. Add the controller IP or subnet to ISPSOFT_ALLOWED_PLC_HOSTS before connecting to field hardware.`,
+    );
+  }
+  return { host: cleanHost, port, isLoopback: false };
+}
+
+export function assertLiveWriteAllowed(confirmLiveWrite?: boolean): void {
+  const envVal = String(process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED ?? '').trim().toLowerCase();
+  const envEnabled = envVal === 'true' || envVal === '1' || envVal === 'yes';
+  if (!envEnabled) {
+    throw new FileTransformError(
+      'LIVE_PLC_WRITE_BLOCKED: Live Modbus TCP client defaults to strict read-only mode. Set ISPSOFT_LIVE_PLC_WRITES_ENABLED=true on the server AND pass confirm_live_write=true to permit gated field PLC writes.',
+    );
+  }
+  if (confirmLiveWrite !== true) {
+    throw new FileTransformError(
+      'LIVE_PLC_WRITE_BLOCKED: Explicit per-call confirmation is required. Pass confirm_live_write=true to acknowledge live controller mutation (an automatic pre-write backup will be captured first).',
+    );
+  }
+}
+
+// =============================================================================
+// 2. Modbus TCP Wire Codec (MBAP + PDU)
+// =============================================================================
+
+let nextTransactionId = 1;
+
+function encodeMbapFrame(txId: number, unitId: number, pdu: Buffer): Buffer {
+  const header = Buffer.alloc(7);
+  header.writeUInt16BE(txId & 0xffff, 0);
+  header.writeUInt16BE(0, 2); // Protocol ID 0 = Modbus
+  header.writeUInt16BE(1 + pdu.length, 4); // Length = UnitID + PDU
+  header.writeUInt8(unitId & 0xff, 6);
+  return Buffer.concat([header, pdu]);
+}
+
+function buildModbusExceptionFrame(txId: number, unitId: number, fc: number, excCode: number): Buffer {
+  const pdu = Buffer.from([(fc | 0x80) & 0xff, excCode & 0xff]);
+  return encodeMbapFrame(txId, unitId, pdu);
+}
+
+async function sendModbusTcpPdu(
+  host: string,
+  port: number,
+  unitId: number,
+  pdu: Buffer,
+  timeoutMs = 3000,
+): Promise<{ txId: number; unitId: number; responsePdu: Buffer }> {
+  const txId = nextTransactionId++ & 0xffff;
+  const frame = encodeMbapFrame(txId, unitId, pdu);
+
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    let rxBuf = Buffer.alloc(0);
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(new FileTransformError(`Modbus TCP timeout after ${timeoutMs}ms connecting/reading ${host}:${port}`));
+    }, Math.max(200, Math.min(15000, timeoutMs)));
+
+    const finish = (err: Error | null, res?: { txId: number; unitId: number; responsePdu: Buffer }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) reject(err);
+      else resolve(res!);
+    };
+
+    socket.on('error', (err) => {
+      finish(new FileTransformError(`Modbus TCP network error (${host}:${port}): ${err.message}`));
+    });
+
+    socket.on('connect', () => {
+      socket.write(frame);
+    });
+
+    socket.on('data', (chunk: Buffer) => {
+      rxBuf = Buffer.concat([rxBuf, chunk]);
+      if (rxBuf.length < 7) return;
+      const respTxId = rxBuf.readUInt16BE(0);
+      const protoId = rxBuf.readUInt16BE(2);
+      const length = rxBuf.readUInt16BE(4);
+      if (protoId !== 0 || length < 2 || length > 260) {
+        finish(new FileTransformError(`Malformed Modbus TCP MBAP header from ${host}:${port}`));
+        return;
+      }
+      const totalExpected = 6 + length;
+      if (rxBuf.length < totalExpected) return;
+      const respUnitId = rxBuf.readUInt8(6);
+      const respPdu = rxBuf.subarray(7, totalExpected);
+      if (respPdu.length >= 2 && (respPdu[0] & 0x80) !== 0) {
+        const exc = respPdu[1];
+        const names: Record<number, string> = {
+          1: 'Illegal Function',
+          2: 'Illegal Data Address',
+          3: 'Illegal Data Value',
+          4: 'Server Device Failure',
+        };
+        finish(
+          new FileTransformError(
+            `Modbus TCP Exception 0x${exc.toString(16).toUpperCase().padStart(2, '0')} (${names[exc] ?? 'Unknown'}) for FC${respPdu[0] & 0x7f}`,
+          ),
+        );
+        return;
+      }
+      finish(null, { txId: respTxId, unitId: respUnitId, responsePdu: respPdu });
+    });
+
+    socket.on('close', () => {
+      if (!settled) {
+        finish(new FileTransformError(`Modbus TCP connection closed prematurely by ${host}:${port}`));
+      }
+    });
+  });
+}
+
+// =============================================================================
+// 3. Live Modbus TCP Field Client (Read / Compare / Backup / Gated Write)
+// =============================================================================
+
+export interface ModbusTcpClientRequest {
+  action: 'read_device' | 'write_device' | 'backup_snapshot' | 'compare_with_project' | 'restore_snapshot';
+  host: string;
+  port?: number;
+  unit_id?: number;
+  model?: string;
+  timeout_ms?: number;
+  // For read_device / write_device
+  device?: string;
+  count?: number;
+  value?: number | boolean;
+  values?: Array<number | boolean>;
+  confirm_live_write?: boolean;
+  // For backup_snapshot
+  ranges?: Array<{ device: string; count: number }>;
+  backup_name?: string;
+  // For compare_with_project
+  project_path?: string;
+  // For restore_snapshot
+  snapshot_path?: string;
+}
+
+async function readDeltaDeviceOverTcp(
+  host: string,
+  port: number,
+  unitId: number,
+  device: string,
+  count: number,
+  model: string,
+  timeoutMs: number,
+): Promise<{
+  device: string;
+  data_type: 'bit' | 'word';
+  function_code: number;
+  pdu_address: number;
+  values: Array<boolean | number>;
+}> {
+  const mapped = mapDevice(device, model);
+  const access = mapped.accesses[mapped.accesses.length - 1];
+  const safeCount = Math.max(1, Math.min(access.data_type === 'bit' ? 2000 : 125, count));
+  const pdu = Buffer.alloc(5);
+  pdu.writeUInt8(access.function_code, 0);
+  pdu.writeUInt16BE(access.pdu_address, 1);
+  pdu.writeUInt16BE(safeCount, 3);
+
+  const { responsePdu } = await sendModbusTcpPdu(host, port, unitId, pdu, timeoutMs);
+  const fc = responsePdu[0];
+  const byteCount = responsePdu[1] ?? 0;
+
+  if (fc === 1 || fc === 2) {
+    const bits: boolean[] = [];
+    for (let i = 0; i < safeCount; i++) {
+      const b = responsePdu[2 + Math.floor(i / 8)] ?? 0;
+      bits.push(((b >>> (i % 8)) & 1) === 1);
+    }
+    return { device: mapped.device, data_type: 'bit', function_code: fc, pdu_address: access.pdu_address, values: bits };
+  }
+
+  const words: number[] = [];
+  const wordCount = Math.min(safeCount, Math.floor(byteCount / 2));
+  for (let i = 0; i < wordCount; i++) {
+    const raw = responsePdu.readUInt16BE(2 + i * 2);
+    words.push(raw > 32767 ? raw - 65536 : raw);
+  }
+  return { device: mapped.device, data_type: 'word', function_code: fc, pdu_address: access.pdu_address, values: words };
+}
+
+async function writeDeltaDeviceOverTcp(
+  host: string,
+  port: number,
+  unitId: number,
+  device: string,
+  values: Array<boolean | number>,
+  model: string,
+  timeoutMs: number,
+): Promise<{ function_code: number; pdu_address: number; written_count: number }> {
+  const mapped = mapDevice(device, model);
+  const access = mapped.accesses[mapped.accesses.length - 1];
+
+  if (access.data_type === 'bit') {
+    if (values.length === 1) {
+      const pdu = Buffer.alloc(5);
+      pdu.writeUInt8(5, 0);
+      pdu.writeUInt16BE(access.pdu_address, 1);
+      pdu.writeUInt16BE(values[0] ? 0xff00 : 0x0000, 3);
+      await sendModbusTcpPdu(host, port, unitId, pdu, timeoutMs);
+      return { function_code: 5, pdu_address: access.pdu_address, written_count: 1 };
+    }
+    const byteCount = Math.ceil(values.length / 8);
+    const pdu = Buffer.alloc(6 + byteCount);
+    pdu.writeUInt8(15, 0);
+    pdu.writeUInt16BE(access.pdu_address, 1);
+    pdu.writeUInt16BE(values.length, 3);
+    pdu.writeUInt8(byteCount, 5);
+    for (let i = 0; i < values.length; i++) {
+      if (values[i]) pdu[6 + Math.floor(i / 8)] |= 1 << (i % 8);
+    }
+    await sendModbusTcpPdu(host, port, unitId, pdu, timeoutMs);
+    return { function_code: 15, pdu_address: access.pdu_address, written_count: values.length };
+  }
+
+  if (values.length === 1) {
+    const pdu = Buffer.alloc(5);
+    pdu.writeUInt8(6, 0);
+    pdu.writeUInt16BE(access.pdu_address, 1);
+    pdu.writeUInt16BE(Number(values[0]) & 0xffff, 3);
+    await sendModbusTcpPdu(host, port, unitId, pdu, timeoutMs);
+    return { function_code: 6, pdu_address: access.pdu_address, written_count: 1 };
+  }
+  const pdu = Buffer.alloc(6 + values.length * 2);
+  pdu.writeUInt8(16, 0);
+  pdu.writeUInt16BE(access.pdu_address, 1);
+  pdu.writeUInt16BE(values.length, 3);
+  pdu.writeUInt8(values.length * 2, 5);
+  for (let i = 0; i < values.length; i++) {
+    pdu.writeUInt16BE(Number(values[i]) & 0xffff, 6 + i * 2);
+  }
+  await sendModbusTcpPdu(host, port, unitId, pdu, timeoutMs);
+  return { function_code: 16, pdu_address: access.pdu_address, written_count: values.length };
+}
+
+export async function executeModbusTcpClient(req: ModbusTcpClientRequest): Promise<Record<string, unknown>> {
+  const port = req.port ?? 502;
+  const unitId = Math.max(1, Math.min(247, req.unit_id ?? 1));
+  const model = (req.model || 'ES2').trim().toUpperCase();
+  const timeoutMs = req.timeout_ms ?? 3000;
+  const target = validatePlcTargetHost(req.host, port);
+
+  if (req.action === 'read_device') {
+    if (!req.device) throw new FileTransformError('device is required for read_device');
+    const res = await readDeltaDeviceOverTcp(target.host, target.port, unitId, req.device, req.count ?? 1, model, timeoutMs);
+    return {
+      success: true,
+      mode: 'read_only',
+      target: `${target.host}:${target.port}`,
+      unit_id: unitId,
+      model,
+      ...res,
+    };
+  }
+
+  if (req.action === 'write_device') {
+    assertLiveWriteAllowed(req.confirm_live_write);
+    if (!req.device) throw new FileTransformError('device is required for write_device');
+    const vals: Array<boolean | number> =
+      Array.isArray(req.values) && req.values.length > 0
+        ? req.values
+        : req.value !== undefined
+          ? [req.value]
+          : [];
+    if (vals.length === 0) throw new FileTransformError('value or values[] is required for write_device');
+
+    // Mandatory pre-write automatic backup snapshot!
+    const preWrite = await readDeltaDeviceOverTcp(target.host, target.port, unitId, req.device, vals.length, model, timeoutMs);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupPath = normalizeVirtualPath(`/workspace/backups/modbus_prewrite_${preWrite.device}_${stamp}.json`);
+    const backupDoc = {
+      captured_at: new Date().toISOString(),
+      reason: 'auto_pre_write_backup',
+      host: target.host,
+      port: target.port,
+      unit_id: unitId,
+      model,
+      entries: [
+        {
+          device: preWrite.device,
+          data_type: preWrite.data_type,
+          values: preWrite.values,
+        },
+      ],
+    };
+    writeFileBuffer(backupPath, Buffer.from(JSON.stringify(backupDoc, null, 2), 'utf8'), true);
+
+    const written = await writeDeltaDeviceOverTcp(target.host, target.port, unitId, req.device, vals, model, timeoutMs);
+    const readback = await readDeltaDeviceOverTcp(target.host, target.port, unitId, req.device, vals.length, model, timeoutMs);
+    return {
+      success: true,
+      target: `${target.host}:${target.port}`,
+      unit_id: unitId,
+      model,
+      device: preWrite.device,
+      pre_write_backup_path: backupPath,
+      previous_values: preWrite.values,
+      written,
+      readback_values: readback.values,
+      verified_match: readback.values.every((v, idx) => Boolean(v) === Boolean(vals[idx]) || Number(v) === Number(vals[idx])),
+    };
+  }
+
+  if (req.action === 'backup_snapshot') {
+    const ranges = req.ranges && req.ranges.length > 0
+      ? req.ranges
+      : [
+          { device: 'D200', count: 20 },
+          { device: 'M500', count: 16 },
+        ];
+    const entries: Array<{ device: string; data_type: 'bit' | 'word'; values: Array<boolean | number> }> = [];
+    for (const r of ranges) {
+      const read = await readDeltaDeviceOverTcp(target.host, target.port, unitId, r.device, r.count, model, timeoutMs);
+      entries.push({ device: read.device, data_type: read.data_type, values: read.values });
+    }
+    const slug = (req.backup_name || `plc_${target.host.replace(/[^a-zA-Z0-9]/g, '_')}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupPath = normalizeVirtualPath(`/workspace/backups/${slug}_${stamp}.json`);
+    const doc = {
+      captured_at: new Date().toISOString(),
+      reason: 'manual_live_snapshot',
+      host: target.host,
+      port: target.port,
+      unit_id: unitId,
+      model,
+      entries,
+    };
+    writeFileBuffer(backupPath, Buffer.from(JSON.stringify(doc, null, 2), 'utf8'), true);
+    return {
+      success: true,
+      backup_path: backupPath,
+      target: `${target.host}:${target.port}`,
+      range_count: entries.length,
+      entries,
+    };
+  }
+
+  if (req.action === 'compare_with_project') {
+    if (!req.project_path) throw new FileTransformError('project_path is required for compare_with_project');
+    const normProj = normalizeVirtualPath(req.project_path);
+    const c = decodeContainer(readFileBuffer(normProj));
+    const info = inspectContainer(c);
+    const source = decodeCodepage(c.source, c.encoding);
+    const projModel = info.project_model || model;
+    const initEntries = readDeviceInitFromSource(source);
+    const retainCfg = readRetainConfigFromSource(source);
+
+    const matches: Array<{ device: string; expected: number | boolean; live: number | boolean }> = [];
+    const mismatches: Array<{ device: string; expected: number | boolean; live: number | boolean; comment?: string }> = [];
+
+    for (const item of initEntries) {
+      const read = await readDeltaDeviceOverTcp(target.host, target.port, unitId, item.device, 1, projModel, timeoutMs);
+      const liveVal = read.values[0];
+      const equal =
+        typeof item.value === 'boolean'
+          ? Boolean(liveVal) === item.value
+          : Number(liveVal) === Number(item.value);
+      if (equal) {
+        matches.push({ device: item.device, expected: item.value, live: liveVal });
+      } else {
+        mismatches.push({ device: item.device, expected: item.value, live: liveVal, comment: item.comment });
+      }
+    }
+
+    return {
+      success: true,
+      target: `${target.host}:${target.port}`,
+      project_path: normProj,
+      model: projModel,
+      retain_zones: retainCfg.zones ?? [],
+      checked_count: initEntries.length,
+      match_count: matches.length,
+      mismatch_count: mismatches.length,
+      in_sync: mismatches.length === 0,
+      matches,
+      mismatches,
+    };
+  }
+
+  if (req.action === 'restore_snapshot') {
+    assertLiveWriteAllowed(req.confirm_live_write);
+    if (!req.snapshot_path) throw new FileTransformError('snapshot_path is required for restore_snapshot');
+    const snapNorm = normalizeVirtualPath(req.snapshot_path);
+    const snapDoc = JSON.parse(readFileBuffer(snapNorm).toString('utf8')) as {
+      entries?: Array<{ device: string; data_type: 'bit' | 'word'; values: Array<boolean | number> }>;
+    };
+    if (!Array.isArray(snapDoc.entries) || snapDoc.entries.length === 0) {
+      throw new FileTransformError(`Snapshot "${snapNorm}" has no restorable entries`);
+    }
+
+    // Take fresh pre-restore backup before mutating PLC
+    const preEntries: Array<{ device: string; data_type: 'bit' | 'word'; values: Array<boolean | number> }> = [];
+    for (const entry of snapDoc.entries) {
+      const cur = await readDeltaDeviceOverTcp(target.host, target.port, unitId, entry.device, entry.values.length, model, timeoutMs);
+      preEntries.push({ device: cur.device, data_type: cur.data_type, values: cur.values });
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const preBackupPath = normalizeVirtualPath(`/workspace/backups/modbus_prerestore_${stamp}.json`);
+    writeFileBuffer(
+      preBackupPath,
+      Buffer.from(
+        JSON.stringify(
+          { captured_at: new Date().toISOString(), reason: 'auto_pre_restore_backup', host: target.host, port: target.port, unit_id: unitId, model, entries: preEntries },
+          null,
+          2,
+        ),
+        'utf8',
+      ),
+      true,
+    );
+
+    let restoredPoints = 0;
+    for (const entry of snapDoc.entries) {
+      await writeDeltaDeviceOverTcp(target.host, target.port, unitId, entry.device, entry.values, model, timeoutMs);
+      restoredPoints += entry.values.length;
+    }
+    return {
+      success: true,
+      target: `${target.host}:${target.port}`,
+      restored_from: snapNorm,
+      pre_restore_backup_path: preBackupPath,
+      restored_ranges: snapDoc.entries.length,
+      restored_points: restoredPoints,
+    };
+  }
+
+  throw new FileTransformError(`Unsupported Modbus TCP client action "${String(req.action)}"`);
+}
+
+// =============================================================================
+// 4. Live Soft-PLC Modbus TCP Slave Server (Virtual HIL / HMI Bridge)
+// =============================================================================
+
+interface ActiveModbusTcpServer {
+  server_id: string;
+  session_id: string;
+  host: string;
+  port: number;
+  unit_id: number;
+  model: string;
+  started_at: string;
+  requests_served: number;
+  writes_served: number;
+  last_request_at: string | null;
+  server: net.Server;
+  sockets: Set<net.Socket>;
+}
+
+const activeModbusServers = new Map<string, ActiveModbusTcpServer>();
+let nextServerSeq = 1;
+
+function handleSlaveModbusPdu(
+  entry: ActiveModbusTcpServer,
+  txId: number,
+  unitId: number,
+  pdu: Buffer,
+): Buffer {
+  if (pdu.length < 5) {
+    return buildModbusExceptionFrame(txId, unitId, pdu[0] ?? 0, 0x03);
+  }
+  const fc = pdu.readUInt8(0);
+  const startPdu = pdu.readUInt16BE(1);
+
+  try {
+    if (fc === 1 || fc === 2) {
+      const count = pdu.readUInt16BE(3);
+      if (count < 1 || count > 2000) return buildModbusExceptionFrame(txId, unitId, fc, 0x03);
+      const probe = runSimModbusProbe(entry.session_id, {
+        action: 'probe',
+        function_code: fc,
+        pdu_address: startPdu,
+        count,
+        slave_id: unitId,
+        source: 'mcp',
+      }) as { success?: boolean; values?: Array<boolean | number> };
+      if (!probe.success || !Array.isArray(probe.values)) {
+        return buildModbusExceptionFrame(txId, unitId, fc, 0x02);
+      }
+      const byteCount = Math.ceil(count / 8);
+      const resp = Buffer.alloc(2 + byteCount);
+      resp.writeUInt8(fc, 0);
+      resp.writeUInt8(byteCount, 1);
+      for (let i = 0; i < probe.values.length; i++) {
+        if (probe.values[i]) resp[2 + Math.floor(i / 8)] |= 1 << (i % 8);
+      }
+      return encodeMbapFrame(txId, unitId, resp);
+    }
+
+    if (fc === 3 || fc === 4) {
+      const count = pdu.readUInt16BE(3);
+      if (count < 1 || count > 125) return buildModbusExceptionFrame(txId, unitId, fc, 0x03);
+      const probe = runSimModbusProbe(entry.session_id, {
+        action: 'probe',
+        function_code: 3,
+        pdu_address: startPdu,
+        count,
+        slave_id: unitId,
+        source: 'mcp',
+      }) as { success?: boolean; values?: Array<boolean | number> };
+      if (!probe.success || !Array.isArray(probe.values)) {
+        return buildModbusExceptionFrame(txId, unitId, fc, 0x02);
+      }
+      const resp = Buffer.alloc(2 + count * 2);
+      resp.writeUInt8(fc, 0);
+      resp.writeUInt8(count * 2, 1);
+      for (let i = 0; i < count; i++) {
+        resp.writeUInt16BE(Number(probe.values[i] ?? 0) & 0xffff, 2 + i * 2);
+      }
+      return encodeMbapFrame(txId, unitId, resp);
+    }
+
+    if (fc === 5) {
+      const rawVal = pdu.readUInt16BE(3);
+      if (rawVal !== 0x0000 && rawVal !== 0xff00) return buildModbusExceptionFrame(txId, unitId, fc, 0x03);
+      const probe = runSimModbusProbe(entry.session_id, {
+        action: 'probe',
+        function_code: 5,
+        pdu_address: startPdu,
+        value: rawVal === 0xff00,
+        slave_id: unitId,
+        source: 'mcp',
+      }) as { success?: boolean };
+      if (!probe.success) return buildModbusExceptionFrame(txId, unitId, fc, 0x02);
+      entry.writes_served += 1;
+      return encodeMbapFrame(txId, unitId, pdu.subarray(0, 5));
+    }
+
+    if (fc === 6) {
+      const rawVal = pdu.readUInt16BE(3);
+      const signed = rawVal > 32767 ? rawVal - 65536 : rawVal;
+      const probe = runSimModbusProbe(entry.session_id, {
+        action: 'probe',
+        function_code: 6,
+        pdu_address: startPdu,
+        value: signed,
+        slave_id: unitId,
+        source: 'mcp',
+      }) as { success?: boolean };
+      if (!probe.success) return buildModbusExceptionFrame(txId, unitId, fc, 0x02);
+      entry.writes_served += 1;
+      return encodeMbapFrame(txId, unitId, pdu.subarray(0, 5));
+    }
+
+    if (fc === 15) {
+      if (pdu.length < 6) return buildModbusExceptionFrame(txId, unitId, fc, 0x03);
+      const count = pdu.readUInt16BE(3);
+      const byteCount = pdu.readUInt8(5);
+      if (count < 1 || count > 1968 || pdu.length < 6 + byteCount) {
+        return buildModbusExceptionFrame(txId, unitId, fc, 0x03);
+      }
+      const vals: boolean[] = [];
+      for (let i = 0; i < count; i++) {
+        vals.push(((pdu[6 + Math.floor(i / 8)] >>> (i % 8)) & 1) === 1);
+      }
+      const probe = runSimModbusProbe(entry.session_id, {
+        action: 'probe',
+        function_code: 15,
+        pdu_address: startPdu,
+        values: vals,
+        slave_id: unitId,
+        source: 'mcp',
+      }) as { success?: boolean };
+      if (!probe.success) return buildModbusExceptionFrame(txId, unitId, fc, 0x02);
+      entry.writes_served += 1;
+      return encodeMbapFrame(txId, unitId, pdu.subarray(0, 5));
+    }
+
+    if (fc === 16) {
+      if (pdu.length < 6) return buildModbusExceptionFrame(txId, unitId, fc, 0x03);
+      const count = pdu.readUInt16BE(3);
+      const byteCount = pdu.readUInt8(5);
+      if (count < 1 || count > 123 || byteCount !== count * 2 || pdu.length < 6 + byteCount) {
+        return buildModbusExceptionFrame(txId, unitId, fc, 0x03);
+      }
+      const vals: number[] = [];
+      for (let i = 0; i < count; i++) {
+        const u = pdu.readUInt16BE(6 + i * 2);
+        vals.push(u > 32767 ? u - 65536 : u);
+      }
+      const probe = runSimModbusProbe(entry.session_id, {
+        action: 'probe',
+        function_code: 16,
+        pdu_address: startPdu,
+        values: vals,
+        slave_id: unitId,
+        source: 'mcp',
+      }) as { success?: boolean };
+      if (!probe.success) return buildModbusExceptionFrame(txId, unitId, fc, 0x02);
+      entry.writes_served += 1;
+      return encodeMbapFrame(txId, unitId, pdu.subarray(0, 5));
+    }
+
+    return buildModbusExceptionFrame(txId, unitId, fc, 0x01);
+  } catch {
+    // Verify address exists in reverse map to pick clean Modbus exception code
+    const rev = reverseMapModbus(startPdu, fc, entry.model);
+    return buildModbusExceptionFrame(txId, unitId, fc, rev ? 0x04 : 0x02);
+  }
+}
+
+export interface SoftPlcModbusServerRequest {
+  action: 'start' | 'status' | 'list' | 'stop' | 'stop_all';
+  session_id?: string;
+  server_id?: string;
+  host?: string;
+  port?: number;
+  unit_id?: number;
+}
+
+export async function manageSoftPlcModbusServer(req: SoftPlcModbusServerRequest): Promise<Record<string, unknown>> {
+  const serialize = (s: ActiveModbusTcpServer) => ({
+    server_id: s.server_id,
+    session_id: s.session_id,
+    host: s.host,
+    port: s.port,
+    unit_id: s.unit_id,
+    model: s.model,
+    started_at: s.started_at,
+    requests_served: s.requests_served,
+    writes_served: s.writes_served,
+    last_request_at: s.last_request_at,
+    active_connections: s.sockets.size,
+  });
+
+  if (req.action === 'list') {
+    return {
+      success: true,
+      count: activeModbusServers.size,
+      servers: [...activeModbusServers.values()].map(serialize),
+    };
+  }
+
+  if (req.action === 'stop_all') {
+    const closed = shutdownAllModbusTcpServers();
+    return { success: true, stopped_count: closed };
+  }
+
+  if (req.action === 'stop') {
+    const key = req.server_id || [...activeModbusServers.values()].find((s) => s.session_id === req.session_id)?.server_id;
+    if (!key || !activeModbusServers.has(key)) {
+      throw new FileTransformError(`No active Modbus TCP server found for "${req.server_id ?? req.session_id ?? ''}"`);
+    }
+    const srv = activeModbusServers.get(key)!;
+    for (const sock of srv.sockets) sock.destroy();
+    await new Promise<void>((resolve) => srv.server.close(() => resolve()));
+    activeModbusServers.delete(key);
+    return { success: true, stopped: key, session_id: srv.session_id };
+  }
+
+  if (req.action === 'status') {
+    const srv = req.server_id
+      ? activeModbusServers.get(req.server_id)
+      : [...activeModbusServers.values()].find((s) => s.session_id === req.session_id);
+    if (!srv) {
+      throw new FileTransformError(`No active Modbus TCP server found for "${req.server_id ?? req.session_id ?? ''}"`);
+    }
+    return { success: true, server: serialize(srv) };
+  }
+
+  if (req.action === 'start') {
+    if (!req.session_id) throw new FileTransformError('session_id is required to start Soft-PLC Modbus TCP slave server');
+    // Verify simulator session exists and obtain model
+    const tableRes = runSimModbusProbe(req.session_id, { action: 'table', source: 'mcp' }) as {
+      success?: boolean;
+      model?: string;
+    };
+    const model = tableRes.model ?? 'ES2';
+    const bindHost = (req.host?.trim() || process.env.ISPSOFT_MODBUS_SERVER_HOST?.trim() || '127.0.0.1');
+    const bindPort = req.port ?? 0;
+    if (!Number.isInteger(bindPort) || bindPort < 0 || bindPort > 65535) {
+      throw new FileTransformError(`Invalid bind port "${bindPort}"`);
+    }
+    const unitId = Math.max(1, Math.min(247, req.unit_id ?? 1));
+    const serverId = `mb-srv-${nextServerSeq++}`;
+
+    const sockets = new Set<net.Socket>();
+    let entryRef: ActiveModbusTcpServer | null = null;
+
+    const tcpServer = net.createServer((socket) => {
+      sockets.add(socket);
+      let rx = Buffer.alloc(0);
+      socket.on('data', (chunk: Buffer) => {
+        rx = Buffer.concat([rx, chunk]);
+        while (rx.length >= 7) {
+          const txId = rx.readUInt16BE(0);
+          const protoId = rx.readUInt16BE(2);
+          const len = rx.readUInt16BE(4);
+          if (protoId !== 0 || len < 2 || len > 260) {
+            socket.destroy();
+            return;
+          }
+          if (rx.length < 6 + len) break;
+          const uid = rx.readUInt8(6);
+          const pdu = rx.subarray(7, 6 + len);
+          rx = rx.subarray(6 + len);
+          if (entryRef) {
+            entryRef.requests_served += 1;
+            entryRef.last_request_at = new Date().toISOString();
+            const resp = handleSlaveModbusPdu(entryRef, txId, uid, pdu);
+            if (!socket.destroyed && socket.writable) {
+              socket.write(resp);
+            }
+          }
+        }
+      });
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('error', () => sockets.delete(socket));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      tcpServer.once('error', (err) => reject(new FileTransformError(`Failed to bind Modbus TCP server on ${bindHost}:${bindPort}: ${err.message}`)));
+      tcpServer.listen(bindPort, bindHost, () => resolve());
+    });
+
+    const address = tcpServer.address() as net.AddressInfo;
+    entryRef = {
+      server_id: serverId,
+      session_id: req.session_id,
+      host: bindHost,
+      port: address.port,
+      unit_id: unitId,
+      model,
+      started_at: new Date().toISOString(),
+      requests_served: 0,
+      writes_served: 0,
+      last_request_at: null,
+      server: tcpServer,
+      sockets,
+    };
+    activeModbusServers.set(serverId, entryRef);
+
+    return {
+      success: true,
+      server: serialize(entryRef),
+      hmi_connection_hint: `Connect Delta DOPSoft Simulator, Ignition, Kepware, or Modbus TCP client to ${bindHost}:${address.port} (Unit ID ${unitId}, Delta ${model} addressing).`,
+    };
+  }
+
+  throw new FileTransformError(`Unknown Soft-PLC Modbus TCP server action "${String(req.action)}"`);
+}
+
+export function shutdownAllModbusTcpServers(): number {
+  let count = 0;
+  for (const [, srv] of activeModbusServers) {
+    for (const sock of srv.sockets) sock.destroy();
+    try {
+      srv.server.close();
+    } catch {
+      // ignore
+    }
+    count += 1;
+  }
+  activeModbusServers.clear();
+  return count;
+}

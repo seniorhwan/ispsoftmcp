@@ -179,8 +179,8 @@ test('all MCP_TOOLS have consistent schemas, annotations, and bounded validation
   assert.equal(delMissing.success, false);
   assert.equal(delMissing.error_code, 'NOT_FOUND');
 
-  // Strict schema compliance across all 85 AI-agent tools (Gemini / Google Antigravity / OpenAI / VS Code)
-  assert.equal(annotated.length, 85);
+  // Strict schema compliance across all 94 AI-agent tools (85 preserved + 9 end-to-end automation tools)
+  assert.equal(annotated.length, 94);
   const walkSchema = (node: Record<string, unknown>, loc: string) => {
     assert.ok(!Array.isArray(node.type), `${loc}: type must not be an array`);
     if (node.type === 'array') {

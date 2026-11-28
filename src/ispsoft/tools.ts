@@ -169,6 +169,32 @@ import {
   writeFileBuffer,
   writeProjectCandidateAndBackup,
 } from './workspace.js';
+import {
+  MachineSpecInput,
+  compileMachineSpecToProject,
+  getStandardFb,
+  listStandardFbs,
+} from './specCompiler.js';
+import {
+  AdversarialFuzzOptions,
+  runAdversarialFaultFuzzer,
+  runDeepStaticProofs,
+} from './formalVerify.js';
+import {
+  ModbusTcpClientRequest,
+  SoftPlcModbusServerRequest,
+  executeModbusTcpClient,
+  manageSoftPlcModbusServer,
+} from './modbusTcp.js';
+import {
+  HmiExportFormat,
+  exportHmiScadaTags,
+  generateCommissioningHandoverPack,
+} from './commissioningPack.js';
+import {
+  AutonomousVerifyInput,
+  runAutonomousVerifyLoop,
+} from './autonomousPipeline.js';
 
 export interface McpToolDef {
   name: string;
@@ -177,6 +203,7 @@ export interface McpToolDef {
   inputSchema: Record<string, unknown>;
   annotations?: ToolAnnotations;
   handler: (args: Record<string, unknown>) => Record<string, unknown>;
+  asyncHandler?: (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 
 const LIVE_WRITES_ENV = 'ISPSOFT_WRITES_ENABLED';
@@ -4792,6 +4819,424 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
 
+  // =========================================================================
+  // 10. End-to-End Autonomous Engineering, Formal Proofs, Modbus TCP & Handover
+  // =========================================================================
+  {
+    name: 'ispsoft_standard_fb_library',
+    description: 'List or inspect verified IEC 61131-3 standard industrial Function Blocks (FB_Motor_DOL, FB_Valve_2Pos, FB_Analog_Scale_Alarm, FB_PID_Loop, FB_Pump_LeadLag, FB_Alarm_ISA18, FB_Totalizer) with full parameter specs and ST source.',
+    category: 'End-to-End Spec & FB Library',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get'], default: 'list' },
+        fb_id: {
+          type: 'string',
+          enum: [
+            'FB_Motor_DOL',
+            'FB_Valve_2Pos',
+            'FB_Analog_Scale_Alarm',
+            'FB_PID_Loop',
+            'FB_Pump_LeadLag',
+            'FB_Alarm_ISA18',
+            'FB_Totalizer',
+          ],
+        },
+        category: { type: 'string', description: 'Optional category filter (Motor, Valve, Analog, Control, Pumping, Alarm, Metering)' },
+      },
+    },
+    handler: (args) => {
+      try {
+        const action = String(args.action ?? (args.fb_id ? 'get' : 'list'));
+        if (action === 'get') {
+          const id = String(args.fb_id ?? '');
+          const fb = getStandardFb(id);
+          if (!fb) return { success: false, error: `Unknown standard FB "${id}"` };
+          return { success: true, fb };
+        }
+        const fbs = listStandardFbs(typeof args.category === 'string' ? args.category : undefined);
+        return {
+          success: true,
+          count: fbs.length,
+          function_blocks: fbs.map((f) => ({
+            id: f.id,
+            category: f.category,
+            standard_ref: f.standard_ref,
+            description: f.description,
+            param_count: f.params.length,
+            inputs: f.params.filter((p) => p.direction === 'VAR_INPUT').map((p) => `${p.name}:${p.type}`),
+            outputs: f.params.filter((p) => p.direction === 'VAR_OUTPUT').map((p) => `${p.name}:${p.type}`),
+          })),
+        };
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_compile_machine_spec',
+    description: 'Deterministic Spec-to-PLC compiler: ingests I/O list, retain variables, standard industrial FB instances, and Cause & Effect interlock matrix; allocates strictly legal octal DVP X/Y and even-aligned 32-bit D pairs; emits a complete .isp/.ini project plus matching safety invariants, Plant Twin loops, and starter FAT suite.',
+    category: 'End-to-End Spec & FB Library',
+    inputSchema: {
+      type: 'object',
+      required: ['project_name', 'model', 'io_points'],
+      properties: {
+        project_name: { type: 'string', description: 'Alphanumeric project slug (1-64 chars)' },
+        model: { type: 'string', description: 'Target Delta PLC model (e.g. ES2, ES3, SE, AS228T, AS300, AHCPU500)' },
+        output_path: { type: 'string', description: 'Optional /workspace/*.isp output path' },
+        overwrite: { type: 'boolean', default: true },
+        scan_interval_ms: { type: 'integer', minimum: 5, maximum: 1000, default: 20 },
+        io_points: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            required: ['tag', 'direction'],
+            properties: {
+              tag: { type: 'string' },
+              direction: { type: 'string', enum: ['DI', 'DO', 'AI', 'AO'] },
+              data_type: { type: 'string', enum: ['BOOL', 'INT', 'UINT', 'WORD', 'DINT', 'DWORD', 'REAL'] },
+              pinned_address: { type: 'string' },
+              fail_safe_state: { type: 'boolean' },
+              comment: { type: 'string' },
+              role: {
+                type: 'string',
+                enum: ['estop', 'start', 'stop', 'reset', 'feedback', 'sensor', 'actuator', 'alarm_beacon', 'other'],
+              },
+            },
+          },
+        },
+        retain_vars: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['tag', 'initial_value'],
+            properties: {
+              tag: { type: 'string' },
+              data_type: { type: 'string', enum: ['BOOL', 'INT', 'DINT', 'REAL'] },
+              initial_value: { type: 'number' },
+              pinned_address: { type: 'string' },
+              comment: { type: 'string' },
+            },
+          },
+        },
+        equipment: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['name', 'fb_type'],
+            properties: {
+              name: { type: 'string' },
+              fb_type: {
+                type: 'string',
+                enum: [
+                  'FB_Motor_DOL',
+                  'FB_Valve_2Pos',
+                  'FB_Analog_Scale_Alarm',
+                  'FB_PID_Loop',
+                  'FB_Pump_LeadLag',
+                  'FB_Alarm_ISA18',
+                  'FB_Totalizer',
+                ],
+              },
+              bindings: { type: 'object', additionalProperties: { type: 'string' } },
+              comment: { type: 'string' },
+            },
+          },
+        },
+        cause_effect_matrix: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['id', 'cause', 'effect_tag', 'action'],
+            properties: {
+              id: { type: 'string' },
+              description: { type: 'string' },
+              cause: { type: 'string', description: 'Tag name or ST boolean condition (e.g. ESTOP_TRIP or TANK_RAW >= 1800)' },
+              effect_tag: { type: 'string' },
+              action: { type: 'string', enum: ['force_off', 'force_on', 'latch_trip', 'set_safe_value'] },
+              safe_value: { type: 'number' },
+              reset_tag: { type: 'string' },
+            },
+          },
+        },
+        custom_st_logic: { type: 'string', description: 'Optional additional ST logic using tag names or Delta addresses' },
+      },
+    },
+    handler: (args) => {
+      try {
+        return compileMachineSpecToProject(args as unknown as MachineSpecInput) as unknown as Record<string, unknown>;
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_formal_static_proof',
+    description: 'Run deep static formal proofs across an .isp project: DVP octal X/Y legality, 32-bit REAL/DINT/DWORD register-pair overlap & alignment, double coils, illegal writes to physical input X*, latches without reset, cross-POU scan-order races, timer/counter ID collisions, SFC unreachable steps/deadlocks, and hardware/retain bounds.',
+    category: 'Formal Proofs & Adversarial Fuzzing',
+    inputSchema: {
+      type: 'object',
+      required: ['project_path'],
+      properties: {
+        project_path: { type: 'string' },
+      },
+    },
+    handler: (args) => {
+      try {
+        return runDeepStaticProofs(String(args.project_path ?? '')) as unknown as Record<string, unknown>;
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_adversarial_fault_fuzzer',
+    description: 'Run automated adversarial fault fuzzing against an .isp project in Soft-PLC simulation: mid-sequence E-Stop, 4-20mA wire-break & saturation, stuck feedback, conflicting Start+Stop inputs, rapid contact chatter, and mid-cycle power loss. Returns minimal failing counterexample traces and remediation guidance.',
+    category: 'Formal Proofs & Adversarial Fuzzing',
+    inputSchema: {
+      type: 'object',
+      required: ['project_path'],
+      properties: {
+        project_path: { type: 'string' },
+        plant_preset: { type: 'string', enum: ['motor_starter', 'batch_tank', 'conveyor_diverter'] },
+        estop_addr: { type: 'string' },
+        start_addr: { type: 'string' },
+        stop_addr: { type: 'string' },
+        critical_outputs: { type: 'array', items: { type: 'string' } },
+        analog_inputs: { type: 'array', items: { type: 'string' } },
+        retain_check_addr: { type: 'string' },
+        scan_interval_ms: { type: 'integer', minimum: 10, maximum: 1000 },
+        scenarios: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [
+              'estop_mid_sequence',
+              'analog_wire_break',
+              'stuck_feedback',
+              'conflicting_inputs',
+              'contact_chatter',
+              'mid_cycle_power_loss',
+            ],
+          },
+        },
+        safety_invariants: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['name', 'expression'],
+            properties: {
+              name: { type: 'string' },
+              expression: { type: 'string' },
+              description: { type: 'string' },
+              severity: { type: 'string', enum: ['critical', 'warning'] },
+            },
+          },
+        },
+      },
+    },
+    handler: (args) => {
+      try {
+        return runAdversarialFaultFuzzer(
+          String(args.project_path ?? ''),
+          args as unknown as AdversarialFuzzOptions,
+        ) as unknown as Record<string, unknown>;
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_autonomous_verify_loop',
+    description: 'Single-call autonomous verify-and-heal pipeline: executes deep static formal proofs, Soft-PLC Plant Twin FAT suite, adversarial fault fuzzing, cold/warm retain survival audit, execution coverage, and optional commissioning handover pack export in one atomic call. Returns severity-ranked defects[] and ready_for_field_commissioning verdict.',
+    category: 'Autonomous End-to-End Pipeline',
+    inputSchema: {
+      type: 'object',
+      required: ['project_path'],
+      properties: {
+        project_path: { type: 'string' },
+        plant_preset: { type: 'string', enum: ['motor_starter', 'batch_tank', 'conveyor_diverter'] },
+        fat_suite_path: { type: 'string' },
+        run_adversarial_fuzz: { type: 'boolean', default: true },
+        run_power_cycle_retain_audit: { type: 'boolean', default: true },
+        min_coverage_pct: { type: 'number', minimum: 0, maximum: 100 },
+        generate_handover_on_pass: { type: 'boolean', default: false },
+        engineer_name: { type: 'string' },
+        plant_area: { type: 'string' },
+        safety_invariants: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['name', 'expression'],
+            properties: {
+              name: { type: 'string' },
+              expression: { type: 'string' },
+              description: { type: 'string' },
+              severity: { type: 'string', enum: ['critical', 'warning'] },
+            },
+          },
+        },
+      },
+    },
+    handler: (args) => {
+      try {
+        return runAutonomousVerifyLoop(args as unknown as AutonomousVerifyInput) as unknown as Record<string, unknown>;
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_modbus_tcp_client',
+    description: 'Pure-Node live Modbus TCP client for Ethernet Delta PLCs (or local Soft-PLC slave servers). Read-only by default (read_device, backup_snapshot, compare_with_project). Writes (write_device, restore_snapshot) require ISPSOFT_LIVE_PLC_WRITES_ENABLED=true AND confirm_live_write=true, and automatically capture a pre-write backup snapshot before mutating controller memory.',
+    category: 'Live Modbus TCP & Field HIL',
+    inputSchema: {
+      type: 'object',
+      required: ['action', 'host'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['read_device', 'write_device', 'backup_snapshot', 'compare_with_project', 'restore_snapshot'],
+        },
+        host: { type: 'string', description: 'Loopback (127.0.0.1) or IP/host listed in ISPSOFT_ALLOWED_PLC_HOSTS' },
+        port: { type: 'integer', minimum: 1, maximum: 65535, default: 502 },
+        unit_id: { type: 'integer', minimum: 1, maximum: 247, default: 1 },
+        model: { type: 'string', default: 'ES2' },
+        timeout_ms: { type: 'integer', minimum: 200, maximum: 15000, default: 3000 },
+        device: { type: 'string', description: 'Delta device address (e.g. X0, Y0, M0, D200)' },
+        count: { type: 'integer', minimum: 1, maximum: 2000, default: 1 },
+        value: { type: 'number', description: 'Single register/coil value (0/1 for coils)' },
+        values: { type: 'array', items: { type: 'number' } },
+        confirm_live_write: { type: 'boolean', default: false },
+        ranges: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['device', 'count'],
+            properties: {
+              device: { type: 'string' },
+              count: { type: 'integer', minimum: 1, maximum: 125 },
+            },
+          },
+        },
+        backup_name: { type: 'string' },
+        project_path: { type: 'string' },
+        snapshot_path: { type: 'string' },
+      },
+    },
+    handler: () => ({
+      success: false,
+      error: 'ispsoft_modbus_tcp_client requires async execution via executeMcpToolAsync / MCP transport.',
+    }),
+    asyncHandler: async (args) => {
+      try {
+        return await executeModbusTcpClient(args as unknown as ModbusTcpClientRequest);
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_modbus_tcp_server',
+    description: 'Start, inspect, list, or stop a real Modbus TCP slave server exposing a live Soft-PLC simulation session (bound to 127.0.0.1 by default) so external HMIs/SCADA (DOPSoft, Ignition, Kepware, Node-RED) or Modbus TCP clients can read/write simulated coils and registers directly.',
+    category: 'Live Modbus TCP & Field HIL',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['start', 'status', 'list', 'stop', 'stop_all'] },
+        session_id: { type: 'string', description: 'Active Soft-PLC simulator session ID' },
+        server_id: { type: 'string', description: 'Modbus TCP slave server ID (e.g. mb-srv-1)' },
+        host: { type: 'string', default: '127.0.0.1' },
+        port: { type: 'integer', minimum: 0, maximum: 65535, default: 0 },
+        unit_id: { type: 'integer', minimum: 1, maximum: 247, default: 1 },
+      },
+    },
+    handler: () => ({
+      success: false,
+      error: 'ispsoft_sim_modbus_tcp_server requires async execution via executeMcpToolAsync / MCP transport.',
+    }),
+    asyncHandler: async (args) => {
+      try {
+        return await manageSoftPlcModbusServer(args as unknown as SoftPlcModbusServerRequest);
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_export_hmi_tags',
+    description: 'Export HMI & SCADA tag databases from an .isp project: Delta DOPSoft CSV, Ignition/Kepware OPC-UA CSV, and full Modbus Register & Coil Maps (CSV + Markdown) with formula-injection neutralization.',
+    category: 'HMI/SCADA & Commissioning Handover',
+    inputSchema: {
+      type: 'object',
+      required: ['project_path'],
+      properties: {
+        project_path: { type: 'string' },
+        format: {
+          type: 'string',
+          enum: ['all', 'dopsoft_csv', 'opcua_ignition_csv', 'modbus_map_csv', 'modbus_map_markdown'],
+          default: 'all',
+        },
+        save_to_workspace: { type: 'boolean', default: true },
+        output_dir: { type: 'string', description: 'Optional /workspace/... directory path' },
+      },
+    },
+    handler: (args) => {
+      try {
+        return exportHmiScadaTags({
+          project_path: String(args.project_path ?? ''),
+          format: (args.format as HmiExportFormat | undefined) ?? 'all',
+          save_to_workspace: typeof args.save_to_workspace === 'boolean' ? args.save_to_workspace : true,
+          output_dir: typeof args.output_dir === 'string' ? args.output_dir : undefined,
+        }) as unknown as Record<string, unknown>;
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_generate_commissioning_pack',
+    description: 'Generate a complete Field Commissioning Handover Pack bound cryptographically to project_content_hash: DOPSoft CSV, OPC-UA/Ignition CSV, Modbus Map, I/O Loop-Check Sheet, Alarm & Interlock Matrix, Retain Backup Recipe, HTML Commissioning Certificate, and Handover Manifest.',
+    category: 'HMI/SCADA & Commissioning Handover',
+    inputSchema: {
+      type: 'object',
+      required: ['project_path'],
+      properties: {
+        project_path: { type: 'string' },
+        engineer_name: { type: 'string' },
+        plant_area: { type: 'string' },
+        notes: { type: 'string' },
+        output_dir: { type: 'string' },
+        include_live_verification: {
+          type: 'boolean',
+          default: true,
+          description: 'Run deep static proofs and adversarial fuzzing before sealing the handover certificate',
+        },
+      },
+    },
+    handler: (args) => {
+      try {
+        const projPath = String(args.project_path ?? '');
+        const runVerify = args.include_live_verification !== false;
+        const staticProof = runVerify ? runDeepStaticProofs(projPath) : undefined;
+        const fuzzReport = runVerify ? runAdversarialFaultFuzzer(projPath) : undefined;
+        return generateCommissioningHandoverPack({
+          project_path: projPath,
+          engineer_name: typeof args.engineer_name === 'string' ? args.engineer_name : undefined,
+          plant_area: typeof args.plant_area === 'string' ? args.plant_area : undefined,
+          notes: typeof args.notes === 'string' ? args.notes : undefined,
+          output_dir: typeof args.output_dir === 'string' ? args.output_dir : undefined,
+          static_proof: staticProof,
+          fuzz_report: fuzzReport,
+        }) as unknown as Record<string, unknown>;
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+
 ];
 
 const LEGACY_HW_STUB_TOOLS = new Set([
@@ -5016,6 +5461,108 @@ export function executeMcpTool(
   let rawResult: Record<string, unknown>;
   try {
     rawResult = tool.handler(sanitizedArgs);
+  } catch (err) {
+    rawResult = { success: false, error: errMsg(err) };
+  }
+
+  const budgeted = budgetPayload(rawResult, MAX_ITEM_CHARS, MAX_RESPONSE_CHARS);
+  if (isToolResultError(budgeted)) {
+    const classified = classifyToolError(budgeted, { tool: name, args: sanitizedArgs, request_id: requestId });
+    if (!budgeted.error_code) budgeted.error_code = classified.error_code;
+    if (budgeted.retryable === undefined) budgeted.retryable = classified.retryable;
+    if (!budgeted.remediation) budgeted.remediation = classified.remediation;
+    if (!budgeted.recovery_actions) budgeted.recovery_actions = classified.recovery_actions;
+    if (!budgeted.error_detail) budgeted.error_detail = classified.error_detail;
+  }
+  return budgeted;
+}
+
+export async function executeMcpToolAsync(
+  name: string,
+  args: Record<string, unknown> = {},
+  requestId?: string,
+): Promise<Record<string, unknown>> {
+  const tool = TOOL_MAP.get(name);
+  if (!tool || !tool.asyncHandler) {
+    return executeMcpTool(name, args, requestId);
+  }
+  seedDefaultWorkspace();
+
+  let sanitizedArgs: Record<string, unknown>;
+  try {
+    sanitizedArgs = sanitizeJsonValue(args);
+  } catch (err) {
+    mcpTelemetry.recordValidationError();
+    const message = errMsg(err);
+    const detail = buildStandardizedError({
+      error_code: 'VALIDATION_ERROR',
+      domain: 'VALIDATION',
+      severity: 'ERROR',
+      message,
+      retryable: false,
+      remediation: 'Reduce JSON nesting depth and remove reserved keys.',
+      recovery_actions: [
+        {
+          action: 'FIX_INPUT_PARAMETERS',
+          description: 'Flatten nested JSON arguments (max depth 32) and strip prototype keys.',
+          automated: true,
+          priority: 1,
+        },
+      ],
+      request_id: requestId,
+      tool: name,
+    });
+    return {
+      success: false,
+      status: 'VALIDATION_ERROR',
+      error_code: 'VALIDATION_ERROR',
+      retryable: false,
+      error: message,
+      remediation: detail.remediation,
+      recovery_actions: detail.recovery_actions,
+      error_detail: detail,
+    };
+  }
+
+  const check = validateToolArguments(tool.inputSchema, sanitizedArgs);
+  if (!check.valid) {
+    mcpTelemetry.recordValidationError();
+    const message = check.errors.map((e) => e.message).join('; ');
+    const detail = buildStandardizedError({
+      error_code: 'VALIDATION_ERROR',
+      domain: 'VALIDATION',
+      severity: 'ERROR',
+      message,
+      retryable: false,
+      remediation: 'Verify required fields and types against the tool inputSchema.',
+      recovery_actions: [
+        {
+          action: 'FIX_INPUT_PARAMETERS',
+          description: 'Fix the fields listed in context.validation_errors to satisfy the tool inputSchema and retry.',
+          automated: true,
+          priority: 1,
+        },
+      ],
+      context: { validation_errors: check.errors },
+      request_id: requestId,
+      tool: name,
+    });
+    return {
+      success: false,
+      status: 'VALIDATION_ERROR',
+      error_code: 'VALIDATION_ERROR',
+      retryable: false,
+      error: message,
+      validation_errors: check.errors,
+      remediation: detail.remediation,
+      recovery_actions: detail.recovery_actions,
+      error_detail: detail,
+    };
+  }
+
+  let rawResult: Record<string, unknown>;
+  try {
+    rawResult = await tool.asyncHandler(sanitizedArgs);
   } catch (err) {
     rawResult = { success: false, error: errMsg(err) };
   }

@@ -967,6 +967,9 @@ const READ_ONLY_PREFIXES = [
   'ispsoft_device_usage_',
   'ispsoft_online_status',
   'ispsoft_server_telemetry',
+  'ispsoft_standard_fb_library',
+  'ispsoft_formal_static_proof',
+  'ispsoft_adversarial_fault_fuzzer',
 ];
 
 const DESTRUCTIVE_NAMES = new Set([
@@ -979,6 +982,7 @@ const DESTRUCTIVE_NAMES = new Set([
   'ispsoft_sim_online_edit',
   'ispsoft_download',
   'ispsoft_runtime_write',
+  'ispsoft_modbus_tcp_client',
 ]);
 
 export function deriveToolAnnotations(name: string): ToolAnnotations {
@@ -990,6 +994,8 @@ export function deriveToolAnnotations(name: string): ToolAnnotations {
     name.startsWith('ispsoft_upload_from_plc') ||
     name.startsWith('ispsoft_runtime_') ||
     name.startsWith('ispsoft_download') ||
+    name === 'ispsoft_modbus_tcp_client' ||
+    name === 'ispsoft_sim_modbus_tcp_server' ||
     (name.includes('_monitor') && !name.includes('sim_monitor'));
 
   const title = name

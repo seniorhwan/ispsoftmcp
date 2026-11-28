@@ -12,5 +12,5 @@
     "resolveJsonModule": true
   },
   "include": ["server.ts", "stdio.ts", "src/ispsoft/**/*.ts"],
-  "exclude": ["node_modules", "dist", "dist-web", "src/web"]
+  "exclude": ["node_modules", "dist"]
 }

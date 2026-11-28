@@ -1,9 +1,7 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import express, { NextFunction, Request, Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildProjectFromBundle } from './src/ispsoft/authoring.js';
 import {
   ISPSOFT_ERROR_JSON_SCHEMA,
   buildStandardizedError,
@@ -16,43 +14,27 @@ import {
   MCP_PROTOCOL_VERSION,
   SERVER_NAME,
   SERVER_VERSION,
-  handleSingleRpc,
+  handleSingleRpcAsync,
   mcpSessions,
   pruneMcpSessions,
 } from './src/ispsoft/mcpServer.js';
+import { shutdownAllModbusTcpServers } from './src/ispsoft/modbusTcp.js';
 import { subscribeSimEvents } from './src/ispsoft/simEvents.js';
 import {
-  clearAllSimForces,
-  controlSimulator,
-  forceAndWriteSimulator,
-  getSimCoverageReport,
-  getWorkbenchSnapshot,
   listSimulatorSessions,
-  manageSimFatSuite,
-  manageSimPlantTwin,
-  manageSimSafetyInvariants,
-  manageSimSnapshots,
-  manageWatchTable,
-  runSimModbusProbe,
-  runSimPowerCycle,
-  runSimSafetyAudit,
   shutdownAllSimulators,
-  startSimulatorSession,
-  triggerSimulatorInterrupt,
 } from './src/ispsoft/simulator.js';
 import {
-  ActuatorFeedbackLoop,
-  AnalogProcessLoop,
-  FatSuiteDocument,
-  InjectedFault,
-  PlantTwinPresetId,
-  listSavedFatSuites,
-} from './src/ispsoft/simVerification.js';
-import { MCP_TOOLS, executeMcpTool, getAnnotatedTools, getToolDef, isToolResultError } from './src/ispsoft/tools.js';
+  MCP_TOOLS,
+  executeMcpTool,
+  executeMcpToolAsync,
+  getAnnotatedTools,
+  getToolDef,
+  isToolResultError,
+} from './src/ispsoft/tools.js';
 import {
   decodeStrictBase64,
   getWorkspaceStorageStats,
-  hasFile,
   listAllFiles,
   normalizeVirtualPath,
   readFileBuffer,
@@ -61,9 +43,6 @@ import {
 } from './src/ispsoft/workspace.js';
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DIST_WEB_DIR = path.resolve(__dirname, 'dist-web');
-const DIST_WEB_INDEX = path.join(DIST_WEB_DIR, 'index.html');
 
 seedDefaultWorkspace();
 
@@ -249,17 +228,7 @@ function buildServerManifest(req: Request) {
   };
 }
 
-if (fs.existsSync(path.join(DIST_WEB_DIR, 'assets'))) {
-  app.use('/assets', express.static(path.join(DIST_WEB_DIR, 'assets'), { maxAge: '1h' }));
-}
-
 app.get('/', (req: Request, res: Response) => {
-  const accept = String(req.headers.accept ?? '');
-  if (accept.includes('text/html') && fs.existsSync(DIST_WEB_INDEX)) {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.sendFile(DIST_WEB_INDEX);
-    return;
-  }
   res.json(buildServerManifest(req));
 });
 
@@ -355,7 +324,7 @@ app.delete('/mcp', (req: Request, res: Response) => {
   });
 });
 
-app.post('/mcp', (req: Request, res: Response) => {
+app.post('/mcp', async (req: Request, res: Response) => {
   const reqId = String(res.locals.requestId ?? crypto.randomUUID());
   const idemHeader = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
   const mcpSessionId = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '';
@@ -393,9 +362,10 @@ app.post('/mcp', (req: Request, res: Response) => {
       res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: msg, data: detail }, error_detail: detail });
       return;
     }
-    const outcomes = req.body.map((item) =>
-      handleSingleRpc(item, { requestId: reqId, idempotencyKeyHeader: idemHeader, mcpSessionId }),
-    );
+    const outcomes = [];
+    for (const item of req.body) {
+      outcomes.push(await handleSingleRpcAsync(item, { requestId: reqId, idempotencyKeyHeader: idemHeader, mcpSessionId }));
+    }
     const createdSid = outcomes.find((o) => o.newSessionId)?.newSessionId;
     if (createdSid) res.setHeader('Mcp-Session-Id', createdSid);
     const responses = outcomes.filter((r) => r.status !== 204 && r.body !== null).map((r) => r.body);
@@ -407,7 +377,7 @@ app.post('/mcp', (req: Request, res: Response) => {
     return;
   }
 
-  const outcome = handleSingleRpc(req.body, { requestId: reqId, idempotencyKeyHeader: idemHeader, mcpSessionId });
+  const outcome = await handleSingleRpcAsync(req.body, { requestId: reqId, idempotencyKeyHeader: idemHeader, mcpSessionId });
   if (outcome.newSessionId) {
     res.setHeader('Mcp-Session-Id', outcome.newSessionId);
   }
@@ -520,7 +490,7 @@ app.get('/api/schemas/error', (_req: Request, res: Response) => {
   res.json(ISPSOFT_ERROR_JSON_SCHEMA);
 });
 
-app.post('/api/tools/:toolName', (req: Request, res: Response) => {
+app.post('/api/tools/:toolName', async (req: Request, res: Response) => {
   const toolName = String(req.params.toolName);
   const reqId = String(res.locals.requestId ?? '');
   const exists = Boolean(getToolDef(toolName));
@@ -559,7 +529,7 @@ app.post('/api/tools/:toolName', (req: Request, res: Response) => {
   }
   const args = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const t0 = process.hrtime.bigint();
-  const output = executeMcpTool(toolName, args, reqId);
+  const output = await executeMcpToolAsync(toolName, args, reqId);
   const durationMs = Math.round((Number(process.hrtime.bigint() - t0) / 1_000_000) * 1000) / 1000;
   const isError = isToolResultError(output);
   mcpTelemetry.recordToolCall({
@@ -643,154 +613,17 @@ app.get('/api/projects/download', (req: Request, res: Response) => {
 });
 
 // ===========================================================================
-// Verification Workbench REST API & Shared Real-Time SSE Stream (/api/sim/*)
+// Headless Real-Time Simulator Telemetry SSE Stream (/api/sim/events)
 // ===========================================================================
-
-function ensureCommissioningDemoProject(): string {
-  const demoPath = '/workspace/BatchTank_Motor_Commissioning.isp';
-  if (!hasFile(demoPath)) {
-    const built = buildProjectFromBundle({
-      model: 'ES2',
-      device_comments: {
-        X0: 'Start_Fill_PB',
-        X1: 'Stop_PB',
-        X2: 'Inlet_Valve_Open_FB',
-        X3: 'Outlet_Valve_Open_FB',
-        X4: 'Tank_Low_LS',
-        X5: 'Tank_High_LS',
-        X6: 'EStop_Trip',
-        Y0: 'Fill_Pump_Valve_Cmd',
-        Y1: 'Drain_Valve_Cmd',
-        Y2: 'Alarm_Beacon',
-        M0: 'Auto_Mode',
-        M1: 'Drain_Req',
-        M10: 'EStop_Alarm',
-        M11: 'High_Level_Alarm',
-        D20: 'Tank_Level_PV_Liters',
-        D200: 'Level_Setpoint_Retain',
-        D201: 'Batch_Count_Retain',
-      },
-      global_vars: [
-        { identifier: 'START_PB', type: 'BOOL', address: 'X0', var_class: 'VAR_GLOBAL' },
-        { identifier: 'STOP_PB', type: 'BOOL', address: 'X1', var_class: 'VAR_GLOBAL' },
-        { identifier: 'INLET_VALVE_FB', type: 'BOOL', address: 'X2', var_class: 'VAR_GLOBAL' },
-        { identifier: 'OUTLET_VALVE_FB', type: 'BOOL', address: 'X3', var_class: 'VAR_GLOBAL' },
-        { identifier: 'TANK_LOW_LS', type: 'BOOL', address: 'X4', var_class: 'VAR_GLOBAL' },
-        { identifier: 'TANK_HIGH_LS', type: 'BOOL', address: 'X5', var_class: 'VAR_GLOBAL' },
-        { identifier: 'ESTOP_TRIP', type: 'BOOL', address: 'X6', var_class: 'VAR_GLOBAL' },
-        { identifier: 'FILL_PUMP', type: 'BOOL', address: 'Y0', var_class: 'VAR_GLOBAL' },
-        { identifier: 'DRAIN_VALVE', type: 'BOOL', address: 'Y1', var_class: 'VAR_GLOBAL' },
-        { identifier: 'ALARM_BEACON', type: 'BOOL', address: 'Y2', var_class: 'VAR_GLOBAL' },
-        { identifier: 'AUTO_MODE', type: 'BOOL', address: 'M0', var_class: 'VAR_GLOBAL' },
-        { identifier: 'DRAIN_REQ', type: 'BOOL', address: 'M1', var_class: 'VAR_GLOBAL' },
-        { identifier: 'TANK_LEVEL', type: 'INT', address: 'D20', var_class: 'VAR_GLOBAL' },
-        { identifier: 'LEVEL_SETPOINT', type: 'INT', address: 'D200', var_class: 'VAR_GLOBAL', initial_value: 750 },
-        { identifier: 'BATCH_COUNT', type: 'INT', address: 'D201', var_class: 'VAR_GLOBAL', initial_value: 0 },
-      ],
-      retain_config: {
-        zones: [
-          { area: 'D', start: 200, end: 299 },
-          { area: 'M', start: 500, end: 599 },
-        ],
-      },
-      device_init: [
-        { device: 'D200', data_type: 'INT', value: 750, comment: 'Default tank fill setpoint (750 L)' },
-        { device: 'D201', data_type: 'INT', value: 0, comment: 'Batch counter' },
-      ],
-      tasks: [
-        { id: 0, name: 'Cyclic_LD', type: 0, interval_ms: 10, priority: 1, active: true, program: 'MotorInterlock_LD' },
-        { id: 1, name: 'Cyclic_ST', type: 0, interval_ms: 10, priority: 2, active: true, program: 'TankControl_ST' },
-        { id: 2, name: 'Cyclic_SFC', type: 0, interval_ms: 10, priority: 3, active: true, program: 'BatchSeq_SFC' },
-      ],
-      pous: [
-        {
-          name: 'MotorInterlock_LD',
-          language: 'LD',
-          pou_type: 'PRG',
-          networks: [
-            {
-              il: ['LD X0', 'OR Y0', 'ANI X1', 'ANI X6', 'ANI X5', 'ANI Y1', 'OUT Y0'],
-              label: 'NET_FILL_SEAL',
-            },
-            {
-              il: ['LD M1', 'ANI Y0', 'ANI X6', 'ANI X4', 'OUT Y1'],
-              label: 'NET_DRAIN_VALVE',
-            },
-            {
-              il: ['LD Y0', 'ANI X2', 'TMR T0 K20'],
-              label: 'NET_FB_TIMEOUT',
-            },
-            {
-              il: ['LD T0', 'OR X6', 'OR M11', 'OUT Y2'],
-              label: 'NET_ALARM_OUT',
-            },
-          ],
-        },
-        {
-          name: 'TankControl_ST',
-          language: 'ST',
-          pou_type: 'PRG',
-          code: [
-            '(* Batch Tank Supervision & High-Level Interlock *)',
-            'IF D200 <= 0 THEN',
-            '  D200 := 750;',
-            'END_IF;',
-            'IF D20 >= D200 THEN',
-            '  M11 := TRUE;',
-            'ELSE',
-            '  M11 := FALSE;',
-            'END_IF;',
-            'IF X6 THEN',
-            '  M10 := TRUE;',
-            'ELSE',
-            '  M10 := FALSE;',
-            'END_IF;',
-            'IF Y0 AND NOT M20 THEN',
-            '  D201 := D201 + 1;',
-            'END_IF;',
-            'M20 := Y0;',
-          ].join('\n'),
-        },
-        {
-          name: 'BatchSeq_SFC',
-          language: 'SFC',
-          pou_type: 'PRG',
-          sfc: {
-            steps: [
-              { name: 'S0_IDLE', initial: true, actions: [] },
-              { name: 'S1_FILLING', initial: false, actions: [{ qualifier: 'N', code: 'M50 := TRUE;' }] },
-              { name: 'S2_HOLD', initial: false, actions: [{ qualifier: 'N', code: 'M51 := TRUE;' }] },
-              { name: 'S3_DRAIN', initial: false, actions: [{ qualifier: 'N', code: 'M52 := TRUE;' }] },
-            ],
-            transitions: [
-              { name: 'T0_START_FILL', from: ['S0_IDLE'], to: ['S1_FILLING'], condition: 'Y0' },
-              { name: 'T1_FULL', from: ['S1_FILLING'], to: ['S2_HOLD'], condition: 'D20 >= 700 || X5' },
-              { name: 'T2_START_DRAIN', from: ['S2_HOLD'], to: ['S3_DRAIN'], condition: 'Y1' },
-              { name: 'T3_EMPTY', from: ['S3_DRAIN'], to: ['S0_IDLE'], condition: 'D20 <= 150 || X4' },
-            ],
-          },
-        },
-      ],
-    });
-    writeFileBuffer(demoPath, built.ispBytes, true);
-    writeFileBuffer(demoPath.replace(/\.isp$/i, '.ini'), built.iniBytes, true);
-  }
-  return demoPath;
-}
-
-function sendSimError(res: Response, err: unknown, status = 400): void {
-  const msg = err instanceof Error ? err.message : String(err);
-  res.status(status).json({ success: false, error: msg });
-}
-
 app.get('/api/sim/events', (req: Request, res: Response) => {
   if (activeSseClients >= MAX_SSE_CLIENTS) {
     res.status(503).json({ success: false, error: `Maximum concurrent SSE connections (${MAX_SSE_CLIENTS}) reached` });
     return;
   }
-  const filterSessionId = typeof req.query.session_id === 'string' && req.query.session_id.trim()
-    ? req.query.session_id.trim()
-    : null;
+  const filterSessionId =
+    typeof req.query.session_id === 'string' && req.query.session_id.trim()
+      ? req.query.session_id.trim()
+      : null;
 
   activeSseClients += 1;
   let cleaned = false;
@@ -850,311 +683,6 @@ app.get('/api/sim/events', (req: Request, res: Response) => {
   req.on('close', cleanup);
   res.on('close', cleanup);
   res.on('error', cleanup);
-});
-
-app.get('/api/sim/sessions', (_req: Request, res: Response) => {
-  try {
-    const demoPath = ensureCommissioningDemoProject();
-    const files = listAllFiles();
-    const projects = files.filter((f) => /\.isp$/i.test(f));
-    res.json({
-      success: true,
-      sessions: listSimulatorSessions(),
-      projects,
-      demo_project_path: demoPath,
-      saved_fat_suites: listSavedFatSuites(),
-    });
-  } catch (err) {
-    sendSimError(res, err, 500);
-  }
-});
-
-app.post('/api/sim/sessions', (req: Request, res: Response) => {
-  try {
-    const body = (req.body ?? {}) as { project_path?: string; scan_interval_ms?: number; load_preset?: PlantTwinPresetId };
-    const projectPath = body.project_path && body.project_path.trim()
-      ? normalizeVirtualPath(body.project_path)
-      : ensureCommissioningDemoProject();
-    const started = startSimulatorSession(projectPath, body.scan_interval_ms ?? 100);
-    if (body.load_preset) {
-      manageSimPlantTwin(started.session_id, {
-        action: 'load_preset',
-        preset_id: body.load_preset,
-        apply_suggested_invariants: true,
-        source: 'workbench',
-      });
-    }
-    res.json({
-      success: true,
-      session: started,
-      workbench: getWorkbenchSnapshot(started.session_id),
-    });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/demo/create', (_req: Request, res: Response) => {
-  try {
-    const demoPath = ensureCommissioningDemoProject();
-    const started = startSimulatorSession(demoPath, 100);
-    manageSimPlantTwin(started.session_id, {
-      action: 'load_preset',
-      preset_id: 'batch_tank',
-      apply_suggested_invariants: true,
-      source: 'workbench',
-    });
-    controlSimulator(started.session_id, 'STEP', 1);
-    res.json({
-      success: true,
-      project_path: demoPath,
-      session_id: started.session_id,
-      workbench: getWorkbenchSnapshot(started.session_id),
-    });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.get('/api/sim/sessions/:id/workbench', (req: Request, res: Response) => {
-  try {
-    res.json(getWorkbenchSnapshot(String(req.params.id)));
-  } catch (err) {
-    sendSimError(res, err, 404);
-  }
-});
-
-app.post('/api/sim/sessions/:id/control', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as {
-      action?: 'run' | 'pause' | 'stop' | 'step' | 'reset';
-      steps?: number;
-      preserve_retained?: boolean;
-    };
-    const act = String(body.action ?? 'step').toLowerCase();
-    const cmd: 'RUN' | 'STOP' | 'STEP' | 'RESET' | 'COLD_RESET' | 'WARM_RESET' =
-      act === 'run'
-        ? 'RUN'
-        : act === 'pause' || act === 'stop'
-          ? 'STOP'
-          : act === 'reset'
-            ? body.preserve_retained
-              ? 'WARM_RESET'
-              : 'COLD_RESET'
-            : 'STEP';
-    const result = controlSimulator(id, cmd, body.steps ?? 1);
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/io', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as {
-      bits?: Record<string, boolean>;
-      words?: Record<string, number>;
-      force_bits?: Record<string, boolean | null>;
-      force_words?: Record<string, number | null>;
-    };
-    const result = forceAndWriteSimulator(id, body);
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/unforce-all', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    clearAllSimForces(id, 'workbench');
-    res.json({ success: true, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/watch', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as { action?: 'list' | 'set' | 'read' | 'trace' | 'add'; addresses?: string[] };
-    const snap = getWorkbenchSnapshot(id);
-    const existing = snap.watch_items.map((w) => w.address);
-    const merged = [...new Set([...existing, ...(body.addresses ?? [])])];
-    const act = body.action === 'add' || body.action === 'set' ? 'set' : (body.action ?? 'read');
-    const result = manageWatchTable(id, act, 'default', act === 'set' ? merged : body.addresses);
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/plant', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as {
-      action?: Parameters<typeof manageSimPlantTwin>[1]['action'];
-      preset_id?: PlantTwinPresetId;
-      enabled?: boolean;
-      actuator?: ActuatorFeedbackLoop;
-      analog?: AnalogProcessLoop;
-      loop_id?: string;
-      fault?: Omit<InjectedFault, 'injected_at' | 'delay_queue'>;
-      fault_id?: string;
-      apply_suggested_invariants?: boolean;
-    };
-    const result = manageSimPlantTwin(id, { ...body, action: body.action ?? 'get', source: 'workbench' });
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/invariants', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as {
-      action?: 'list' | 'add' | 'toggle' | 'delete' | 'clear_violations';
-      id?: string;
-      name?: string;
-      expression?: string;
-      description?: string;
-      severity?: 'critical' | 'warning';
-      stop_on_violation?: boolean;
-      enabled?: boolean;
-    };
-    const result = manageSimSafetyInvariants(id, { ...body, action: body.action ?? 'list', source: 'workbench' });
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.get('/api/sim/sessions/:id/audit', (req: Request, res: Response) => {
-  try {
-    res.json(runSimSafetyAudit(String(req.params.id)));
-  } catch (err) {
-    sendSimError(res, err, 404);
-  }
-});
-
-app.post('/api/sim/sessions/:id/coverage/reset', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const coverage = getSimCoverageReport(id, true);
-    res.json({ ...coverage, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/snapshots', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as {
-      action?: 'list' | 'capture' | 'restore' | 'delete' | 'diff';
-      name?: string;
-      note?: string;
-      from_name?: string;
-      to_name?: string;
-    };
-    const result = manageSimSnapshots(id, { ...body, action: body.action ?? 'list', source: 'workbench' });
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/power-cycle', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const mode = String((req.body as { mode?: string } | undefined)?.mode ?? 'WARM').toUpperCase() === 'COLD' ? 'COLD' : 'WARM';
-    const result = runSimPowerCycle(id, mode, 'workbench');
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/modbus', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as {
-      action?: 'table' | 'probe';
-      function_code?: number;
-      device?: string;
-      pdu_address?: number;
-      count?: number;
-      value?: number | boolean;
-      values?: Array<number | boolean>;
-      slave_id?: number;
-    };
-    const result = runSimModbusProbe(id, { ...body, source: 'workbench' });
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/interrupt', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as { task_name?: string; pou_name?: string; label?: string };
-    const result = triggerSimulatorInterrupt(id, {
-      taskName: body.task_name,
-      pouName: body.pou_name,
-      label: body.label,
-    });
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.post('/api/sim/sessions/:id/fat', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const body = (req.body ?? {}) as {
-      action?: 'default' | 'list' | 'save' | 'run' | 'report';
-      suite?: FatSuiteDocument;
-      suite_path?: string;
-      file_name?: string;
-      engineer_name?: string;
-      notes?: string;
-      save_to_workspace?: boolean;
-    };
-    const result = manageSimFatSuite(id, { ...body, action: body.action ?? 'list', source: 'workbench' });
-    res.json({ ...result, workbench: getWorkbenchSnapshot(id) });
-  } catch (err) {
-    sendSimError(res, err);
-  }
-});
-
-app.get('/api/sim/sessions/:id/waveform.csv', (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id);
-    const snap = getWorkbenchSnapshot(id);
-    const headerKeys = [...new Set(snap.trace_buffer.flatMap((s) => Object.keys(s.values)))];
-    const header = ['scan_count', 'elapsed_ms', ...headerKeys].join(',');
-    const rows = snap.trace_buffer.map((s) =>
-      [
-        s.scan_count,
-        s.elapsed_ms,
-        ...headerKeys.map((k) => {
-          const v = s.values[k];
-          if (v === undefined) return '';
-          return typeof v === 'boolean' ? (v ? '1' : '0') : String(v);
-        }),
-      ].join(','),
-    );
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="waveform_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}.csv"`);
-    res.send([header, ...rows].join('\n'));
-  } catch (err) {
-    sendSimError(res, err, 404);
-  }
 });
 
 // Ensure unknown endpoints always return pure standardized JSON (never Express HTML 404/500 pages)
@@ -1231,8 +759,11 @@ if (isDirectRun) {
   });
 
   const gracefulShutdown = (signal: string) => {
+    const closedMb = shutdownAllModbusTcpServers();
     const closedSims = shutdownAllSimulators();
-    console.log(`Received ${signal}: closed ${closedSims} simulator session(s), shutting down HTTP server...`);
+    console.log(
+      `Received ${signal}: closed ${closedMb} Modbus TCP server(s) and ${closedSims} simulator session(s), shutting down HTTP server...`,
+    );
     httpServer.close(() => process.exit(0));
     httpServer.closeIdleConnections?.();
     setTimeout(() => process.exit(0), 3000).unref();

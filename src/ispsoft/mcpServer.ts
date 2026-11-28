@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { executeMcpTool, getAnnotatedTools, getToolDef, isToolResultError } from './tools.js';
+import { executeMcpTool, executeMcpToolAsync, getAnnotatedTools, getToolDef, isToolResultError } from './tools.js';
 import {
   ISPSOFT_ERROR_JSON_SCHEMA,
   buildStandardizedError,
@@ -85,6 +85,14 @@ export const MCP_PROMPTS = [
     description: 'Configure HWCONFIG extension modules (AD/DA), BFM CR registers, PID closed-loop control, and verify in Soft-PLC simulation.',
     arguments: [
       { name: 'project_path', description: 'Workspace .isp path', required: true },
+    ],
+  },
+  {
+    name: 'autonomous_spec_to_commissioning',
+    description: 'End-to-end autonomous PLC engineering playbook: Spec -> Deterministic Compile -> Formal Proof & Adversarial Fuzz Heal Loop -> Virtual HMI Modbus TCP HIL -> Commissioning Handover Pack.',
+    arguments: [
+      { name: 'project_name', description: 'New machine project slug (e.g. PumpSkid_01)', required: true },
+      { name: 'model', description: 'Target Delta PLC model (e.g. ES2, AS228T)', required: true },
     ],
   },
 ];
@@ -212,6 +220,29 @@ export function buildPromptMessages(name: string, args: Record<string, unknown>)
       ],
     };
   }
+  if (name === 'autonomous_spec_to_commissioning') {
+    const projectName = String(args.project_name ?? 'ProcessSkid_01');
+    const model = String(args.model ?? 'ES2');
+    return {
+      description: 'End-to-end autonomous Delta PLC engineering and commissioning workflow',
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: [
+              `Deliver end-to-end PLC automation for ${projectName} (${model}):`,
+              `1. Inspect standard verified Function Blocks via ispsoft_standard_fb_library.`,
+              `2. Compile the I/O list, retain variables, equipment FB instances, and Cause & Effect interlock matrix via ispsoft_compile_machine_spec.`,
+              `3. Run ispsoft_autonomous_verify_loop (with run_adversarial_fuzz=true, run_power_cycle_retain_audit=true). Patch any CRITICAL/HIGH defects and repeat until ready_for_field_commissioning=true.`,
+              `4. Optionally expose the verified Soft-PLC via ispsoft_sim_modbus_tcp_server for HMI/SCADA testing or audit a live Ethernet PLC in read-only mode via ispsoft_modbus_tcp_client.`,
+              `5. Export DOPSoft/OPC-UA tags, I/O loop-check sheet, alarm matrix, retain recipe, and hash-bound commissioning certificate via ispsoft_generate_commissioning_pack.`,
+            ].join('\n'),
+          },
+        },
+      ],
+    };
+  }
   return null;
 }
 
@@ -258,6 +289,12 @@ export function listStaticAndDynamicResources() {
       uri: 'ispsoft://reference/extension-modules',
       name: 'Delta Extension Modules & CR/BFM Register Map',
       description: 'Catalog of DVP & AS digital, analog (AD/DA/XA), temperature (PT/TC), and Ethernet extension modules with CR maps.',
+      mimeType: 'application/json',
+    },
+    {
+      uri: 'ispsoft://library/standard-fbs',
+      name: 'Verified Standard Industrial Function Blocks Library',
+      description: 'Catalog of 7 verified IEC 61131-3 Function Blocks (Motor DOL, Valve 2-Pos, Analog Scale/Alarm, PID, Pump Lead/Lag, ISA-18.2 Alarm, Totalizer).',
       mimeType: 'application/json',
     },
   ];
@@ -336,6 +373,10 @@ export function readMcpResource(uri: string): { contents: Array<{ uri: string; m
   }
   if (uri === 'ispsoft://reference/extension-modules') {
     const data = executeMcpTool('ispsoft_lookup_reference', { topic: 'extension_modules', limit: 200 });
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+  }
+  if (uri === 'ispsoft://library/standard-fbs') {
+    const data = executeMcpTool('ispsoft_standard_fb_library', { action: 'list' });
     return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
   }
   const projMatch = /^ispsoft:\/\/projects\/([^/]+)\/(overview|bundle|source|hwconfig|device-usage)$/.exec(uri);
@@ -568,7 +609,7 @@ function handleSingleRpcInner(
             version: SERVER_VERSION,
           },
           instructions:
-            'Headless Delta ISPSoft MCP server for AI agents (zero UI). Workspace files reside in /workspace (pre-seeded with sample_es2.isp, sample_as228t.isp, sample_prog0.mpu). Use ispsoft_manage_workspace_files (list/upload_base64/download_base64) for binary file transfer over MCP, dry_run=true + expected_content_hash for safe edits, ispsoft_static_check_and_compile to verify code, and ispsoft_sim_* (start, control, run_sequence, diagnostics) to simulate and profile PLC scans.',
+            'Pure headless end-to-end Delta PLC automation MCP server for AI agents (zero UI). Use ispsoft_compile_machine_spec & ispsoft_standard_fb_library to compile specifications with octal/32-bit allocation and Cause & Effect interlocks; run ispsoft_autonomous_verify_loop for single-call static formal proofs + Soft-PLC FAT + adversarial fault fuzzing + retain audit; expose Soft-PLC over TCP via ispsoft_sim_modbus_tcp_server or audit field PLCs read-only via ispsoft_modbus_tcp_client; and emit hash-bound handover bundles via ispsoft_generate_commissioning_pack.',
         },
       },
     };
@@ -948,4 +989,109 @@ function handleSingleRpcInner(
       },
     },
   };
+}
+
+export async function handleSingleRpcAsync(
+  msg: RpcMessage,
+  ctx: { requestId: string; idempotencyKeyHeader?: string; mcpSessionId?: string } = {
+    requestId: crypto.randomUUID(),
+  },
+): Promise<{ status: number; body: Record<string, unknown> | null; newSessionId?: string }> {
+  const safeCtx = ctx && typeof ctx.requestId === 'string' ? ctx : { requestId: crypto.randomUUID() };
+  if (
+    msg &&
+    typeof msg === 'object' &&
+    !Array.isArray(msg) &&
+    msg.method === 'tools/call' &&
+    msg.params &&
+    typeof msg.params === 'object' &&
+    !Array.isArray(msg.params)
+  ) {
+    const paramsObj = msg.params as Record<string, unknown>;
+    const toolName = String(paramsObj.name ?? '');
+    const found = getToolDef(toolName);
+    if (found?.asyncHandler) {
+      const id = msg.id ?? null;
+      const rawArgs = paramsObj.arguments == null ? {} : paramsObj.arguments;
+      const meta = (paramsObj._meta && typeof paramsObj._meta === 'object' ? paramsObj._meta : {}) as Record<string, unknown>;
+      const idempotencyKey =
+        (typeof meta.idempotency_key === 'string' && meta.idempotency_key.trim()) ||
+        safeCtx.idempotencyKeyHeader ||
+        '';
+      mcpTelemetry.recordRpcRequest();
+      const t0 = process.hrtime.bigint();
+      let output: Record<string, unknown>;
+      let idempotentReplay = false;
+
+      if (idempotencyKey && rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+        const cached = mcpIdempotency.get(toolName, idempotencyKey, rawArgs as Record<string, unknown>);
+        if (cached.hit) {
+          if (cached.conflict) {
+            const baseErr = {
+              success: false,
+              status: 'IDEMPOTENCY_CONFLICT',
+              error_code: 'IDEMPOTENCY_CONFLICT',
+              error: `Idempotency-Key "${idempotencyKey}" was already used with different arguments for ${toolName}.`,
+            };
+            const classified = classifyToolError(baseErr, { tool: toolName, args: rawArgs as Record<string, unknown>, request_id: safeCtx.requestId });
+            output = {
+              ...baseErr,
+              retryable: classified.retryable,
+              remediation: classified.remediation,
+              recovery_actions: classified.recovery_actions,
+              error_detail: classified.error_detail,
+            };
+          } else {
+            output = cached.response!;
+            idempotentReplay = true;
+          }
+        } else {
+          output = await executeMcpToolAsync(toolName, rawArgs as Record<string, unknown>, safeCtx.requestId);
+          if (!isToolResultError(output)) {
+            mcpIdempotency.set(toolName, idempotencyKey, rawArgs as Record<string, unknown>, output);
+          }
+        }
+      } else {
+        output = await executeMcpToolAsync(
+          toolName,
+          (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}) as Record<string, unknown>,
+          safeCtx.requestId,
+        );
+      }
+
+      const durationMs = Math.round((Number(process.hrtime.bigint() - t0) / 1_000_000) * 1000) / 1000;
+      const isError = isToolResultError(output);
+      const errorCode = isError
+        ? ((output.error_code as ReturnType<typeof classifyToolError>['error_code']) ?? classifyToolError(output).error_code)
+        : undefined;
+      mcpTelemetry.recordToolCall({
+        timestamp: new Date().toISOString(),
+        request_id: safeCtx.requestId,
+        tool: toolName,
+        duration_ms: durationMs,
+        is_error: isError,
+        error_code: errorCode,
+        idempotent_replay: idempotentReplay,
+      });
+
+      return {
+        status: 200,
+        body: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(output, null, 2) }],
+            structuredContent: output,
+            isError,
+            _meta: {
+              request_id: safeCtx.requestId,
+              duration_ms: durationMs,
+              idempotent_replay: idempotentReplay,
+            },
+          },
+        },
+      };
+    }
+  }
+  return handleSingleRpc(msg, safeCtx);
 }

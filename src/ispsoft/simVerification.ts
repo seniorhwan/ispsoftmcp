@@ -1790,8 +1790,20 @@ export function buildLiveModbusRegisterTable(sess: SimulatorSession): LiveModbus
       for (const acc of mapping.accesses) {
         const isBit = acc.data_type === 'bit';
         const value = isBit
-          ? (/^T\d+$/i.test(dev) ? sess.timers.get(dev)?.done ?? false : /^C\d+$/i.test(dev) ? sess.counters.get(dev)?.done ?? false : sess.bits.get(dev) ?? false)
-          : (/^T\d+$/i.test(dev) ? sess.timers.get(dev)?.pv ?? 0 : /^C\d+$/i.test(dev) ? sess.counters.get(dev)?.pv ?? 0 : sess.words.get(dev) ?? 0);
+          ? (sess.forcedBits.has(dev)
+              ? Boolean(sess.forcedBits.get(dev))
+              : /^T\d+$/i.test(dev)
+                ? sess.timers.get(dev)?.done ?? false
+                : /^C\d+$/i.test(dev)
+                  ? sess.counters.get(dev)?.done ?? false
+                  : sess.bits.get(dev) ?? false)
+          : (sess.forcedWords.has(dev)
+              ? sess.forcedWords.get(dev)!
+              : /^T\d+$/i.test(dev)
+                ? sess.timers.get(dev)?.pv ?? 0
+                : /^C\d+$/i.test(dev)
+                  ? sess.counters.get(dev)?.pv ?? 0
+                  : sess.words.get(dev) ?? 0);
         const refPrefix = isBit ? (acc.function_code === 2 ? '1x' : '0x') : '4x';
         rows.push({
           device: dev,

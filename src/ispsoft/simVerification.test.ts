@@ -253,7 +253,7 @@ test('Automated FAT suite, portable .fat.json persistence, HTML-escaped sign-off
   controlSimulator(sid, 'CLOSE');
 });
 
-test('HTTP Workbench REST API + Live SSE Stream receives MCP events', async () => {
+test('Headless HTTP MCP API + Live SSE Stream receives MCP events (zero Web UI)', async () => {
   const { app } = await import('../../server.js');
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -261,34 +261,39 @@ test('HTTP Workbench REST API + Live SSE Stream receives MCP events', async () =
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
   try {
-    // Default API client GET / without text/html still receives pure JSON MCP manifest
-    const manifestRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'application/json' } });
+    // Even with Accept: text/html, GET / must return pure headless JSON MCP manifest (Web UI deleted)
+    const manifestRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'text/html' } });
     assert.equal(manifestRes.status, 200);
-    const manifest = (await manifestRes.json()) as { protocol?: string; toolCount?: number };
+    assert.ok(String(manifestRes.headers.get('content-type') ?? '').includes('application/json'));
+    const manifest = (await manifestRes.json()) as { protocol?: string; mode?: string; toolCount?: number };
     assert.equal(manifest.protocol, 'mcp');
-    assert.equal(manifest.toolCount, 85);
+    assert.equal(manifest.mode, 'headless-agent-only');
+    assert.equal(manifest.toolCount, 94);
 
-    // Create demo session via REST
-    const demoRes = await fetch(`${baseUrl}/api/sim/demo/create`, { method: 'POST' });
-    assert.equal(demoRes.status, 200);
-    const demoJson = (await demoRes.json()) as { success: boolean; session_id: string; workbench: { pous: unknown[] } };
-    assert.equal(demoJson.success, true);
-    assert.ok(demoJson.workbench.pous.length >= 3);
+    // Start simulator session purely via MCP tool over REST
+    const projPath = createVerificationProject('headless_sse');
+    const startRes = await fetch(`${baseUrl}/api/tools/ispsoft_sim_start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_path: projPath, scan_interval_ms: 100 }),
+    });
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as { session_id: string };
+    assert.ok(startJson.session_id);
 
     // Open SSE stream and verify live event delivery when an MCP tool modifies the same session
     const sseController = new AbortController();
     const ssePromise = (async () => {
-      const resp = await fetch(`${baseUrl}/api/sim/events?session_id=${encodeURIComponent(demoJson.session_id)}`, {
+      const resp = await fetch(`${baseUrl}/api/sim/events?session_id=${encodeURIComponent(startJson.session_id)}`, {
         signal: sseController.signal,
       });
       assert.equal(resp.status, 200);
       const reader = resp.body!.getReader();
       const decoder = new TextDecoder();
       let buf = '';
-      // Trigger MCP tool after stream connects
       setTimeout(() => {
         executeMcpTool('ispsoft_sim_modbus_probe', {
-          session_id: demoJson.session_id,
+          session_id: startJson.session_id,
           action: 'probe',
           function_code: 6,
           device: 'D200',
@@ -312,7 +317,7 @@ test('HTTP Workbench REST API + Live SSE Stream receives MCP events', async () =
     assert.ok(sseData.includes('event: sim_event'));
     assert.ok(sseData.includes('modbus_probe'));
 
-    controlSimulator(demoJson.session_id, 'CLOSE');
+    controlSimulator(startJson.session_id, 'CLOSE');
   } finally {
     server.close();
   }
