@@ -57,6 +57,46 @@ import {
   analyzeSimulationDiagnostics,
   computeMemoryBreakdown,
 } from './simDiagnostics.js';
+import {
+  clearSessionSimEvents,
+  emitSimEvent,
+  getRecentSimEvents,
+} from './simEvents.js';
+import {
+  ActuatorFeedbackLoop,
+  AnalogProcessLoop,
+  FatSuiteDocument,
+  InjectedFault,
+  PlantTwinPresetId,
+  SimVerificationState,
+  VerificationHostOps,
+  addSafetyInvariant,
+  applyPlantTwinPostScan,
+  applyPlantTwinPreScan,
+  buildCoverageSummary,
+  buildDefaultFatSuiteForSession,
+  buildLiveModbusRegisterTable,
+  captureSimSnapshot,
+  createInitialVerificationState,
+  diffSimSnapshots,
+  evaluateSafetyInvariants,
+  executePowerCycleAudit,
+  executeSimModbusProbe,
+  generateFatSignOffReport,
+  getPlantTwinPresets,
+  listSavedFatSuites,
+  loadPlantTwinPreset,
+  recordFbdCoverage,
+  recordLdRungCoverage,
+  recordSfcCoverage,
+  recordStBranchCoverage,
+  recordStExecutionCoverage,
+  restoreSimSnapshot,
+  runFatSuite,
+  runPreDownloadSafetyAudit,
+  saveFatSuiteToWorkspace,
+  seedCoverageInventory,
+} from './simVerification.js';
 import { readFileBuffer, writeFileBuffer } from './workspace.js';
 
 export interface SimNetworkTrace {
@@ -66,6 +106,7 @@ export interface SimNetworkTrace {
   label?: string;
   active: boolean;
   energized: boolean;
+  skipped?: boolean;
   il: string[];
   outputs_written: Record<string, boolean | number>;
 }
@@ -229,6 +270,7 @@ export interface SimulatorSession {
   breakpoints: BreakpointRule[];
   lastBreakpointHit: BreakpointRule | null;
   diagnostics: SimulatorDiagnosticsState;
+  verification: SimVerificationState;
   created_at: string;
   last_scan_at: string | null;
   last_touched_at_ms: number;
@@ -1100,14 +1142,24 @@ export function startSimulatorSession(projectPath: string, scanIntervalMs = 100)
     breakpoints: [],
     lastBreakpointHit: null,
     diagnostics: createInitialDiagnosticsState(),
+    verification: createInitialVerificationState(),
     created_at: new Date(nowMs).toISOString(),
     last_scan_at: null,
     last_touched_at_ms: nowMs,
   };
   rebuildScheduleIndexes(session);
   seedInitialSymbolMemory(session);
+  seedCoverageInventory(session);
   captureDiagnosticsBaseline(session);
   sessions.set(sessionId, session);
+  emitSimEvent({
+    kind: 'session_started',
+    session_id: sessionId,
+    source: 'engine',
+    severity: 'info',
+    summary: `Started simulator session ${sessionId} for ${projectPath} (${session.model})`,
+    data: { project_path: projectPath, model: session.model },
+  });
   return session;
 }
 
@@ -1163,6 +1215,15 @@ export function reloadSimulatorSession(sessionId: string, projectPath?: string, 
     }
     resetDiagnosticsState(sess);
   }
+  seedCoverageInventory(sess);
+  emitSimEvent({
+    kind: 'session_reloaded',
+    session_id: sessionId,
+    source: 'engine',
+    severity: 'info',
+    summary: `Reloaded project ${targetPath} (${resetState ? 'state reset' : 'state preserved'})`,
+    data: { project_path: targetPath, reset_state: resetState },
+  });
   return monitorSimulator(sessionId);
 }
 
@@ -1939,6 +2000,7 @@ interface StExecStats {
   callDepthMax: number;
   totalStatements?: number;
   budgetExceeded?: boolean;
+  pouName?: string;
 }
 
 function recordNetworkMetric(
@@ -3288,7 +3350,11 @@ function executeCompiledStStmts(
         let matched = false;
         for (let b = 0; b < stmt.branches.length; b++) {
           const br = stmt.branches[b];
-          if (Boolean(evalCompiledExpr(br.cond, sess, loopVars, resolveVar, callDepth, execStats))) {
+          const condResult = Boolean(evalCompiledExpr(br.cond, sess, loopVars, resolveVar, callDepth, execStats));
+          if (execStats?.pouName) {
+            recordStBranchCoverage(sess, execStats.pouName, br.cond.raw, condResult);
+          }
+          if (condResult) {
             matched = true;
             const res = executeCompiledStStmts(br.body, sess, outputsWritten, loopVars, resolveVar, callDepth, execStats);
             statementsExecuted += res.statementsExecuted;
@@ -3821,6 +3887,9 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
     sess.words.set('D1019', rtcDay);
     sess.words.set('D1220', sess.hwConfig.modules.length);
 
+    // Apply virtual plant sensor faults before reading inputs in this scan
+    applyPlantTwinPreScan(sess);
+
     const trace: SimNetworkTrace[] = [];
     const stTrace: SimStTrace[] = [];
     const sfcTrace: SimSfcTrace[] = [];
@@ -3874,8 +3943,9 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
           work_units: ldStats.instructions,
         });
       } else if (pou.lang === '2') {
-        const stStats: StExecStats = { loopIterations: 0, loopCapHits: 0, callDepthMax: 0 };
+        const stStats: StExecStats = { loopIterations: 0, loopCapHits: 0, callDepthMax: 0, pouName: pou.name };
         const res = executeStBlock(pou.stCode, sess, 0, stStats);
+        recordStExecutionCoverage(sess, pou.name, res.outputs, res.__count);
         const pouMs = Number(process.hrtime.bigint() - pouT0) / 1_000_000;
         stTrace.push({
           pou: pou.name,
@@ -3898,6 +3968,7 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
         });
       } else if (pou.lang === '4' && pou.sfcChart) {
         const sfcRes = executeSfcPou(sess, pou);
+        recordSfcCoverage(sess, pou.name, sfcRes.active_steps, sfcRes.transitions_fired);
         const pouMs = Number(process.hrtime.bigint() - pouT0) / 1_000_000;
         sfcTrace.push(sfcRes);
         recordPouMetric(sess, pou, pouMs, {
@@ -3916,6 +3987,7 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
         });
       } else if (pou.lang === '5' && pou.fbdDiagram) {
         const fbdRes = executeFbdPou(sess, pou);
+        recordFbdCoverage(sess, pou.name, pou.fbdDiagram.blocks.map((b) => b.id));
         const pouMs = Number(process.hrtime.bigint() - pouT0) / 1_000_000;
         fbdTrace.push(fbdRes);
         recordPouMetric(sess, pou, pouMs, {
@@ -3934,6 +4006,14 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
         });
       }
     }
+
+    // Record LD/IL rung execution & energization coverage
+    for (const r of trace) {
+      recordLdRungCoverage(sess, r.pou, r.network_index, r.net_id, r.label ?? '', r.energized);
+    }
+
+    // Advance virtual plant closed-loop physics after PLC outputs update
+    applyPlantTwinPostScan(sess);
 
     sess.lastRungTrace = trace;
     sess.lastStTrace = stTrace;
@@ -4020,6 +4100,16 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
       diag.scan_history.shift();
     }
 
+    // Evaluate continuous safety invariants every scan
+    if (sess.verification.invariants.length > 0) {
+      const invRes = evaluateSafetyInvariants(sess, evaluateConditionExpr);
+      if (invRes.shouldStop) {
+        sess.mode = 'STOP';
+        clearRunTimer(sessionId);
+        break;
+      }
+    }
+
     // Evaluate enabled breakpoints
     let bpHit: BreakpointRule | null = null;
     for (const bp of sess.breakpoints) {
@@ -4038,6 +4128,14 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
     }
   }
   sess.last_scan_at = new Date().toISOString();
+  emitSimEvent({
+    kind: 'scan',
+    session_id: sess.session_id,
+    source: 'engine',
+    severity: 'info',
+    summary: `Scan #${sess.scan_count} (${sess.elapsed_ms} ms)`,
+    data: { scan_count: sess.scan_count, elapsed_ms: sess.elapsed_ms, mode: sess.mode },
+  });
   return sess;
 }
 
@@ -4050,6 +4148,14 @@ export function controlSimulator(
   if (command === 'CLOSE') {
     clearRunTimer(sessionId);
     sessions.delete(sessionId);
+    clearSessionSimEvents(sessionId);
+    emitSimEvent({
+      kind: 'session_closed',
+      session_id: sessionId,
+      source: 'engine',
+      severity: 'info',
+      summary: `Closed simulator session ${sessionId}`,
+    });
     return {
       success: true,
       status: 'SESSION_CLOSED',
@@ -4193,6 +4299,21 @@ export function forceAndWriteSimulator(
   if (sess.mode === 'RUN') {
     stepSimulator(sessionId, 1);
   }
+  const changedKeys = [
+    ...Object.keys(options.bits ?? {}),
+    ...Object.keys(options.words ?? {}),
+    ...Object.keys(options.force_bits ?? {}).map((k) => `FORCE:${k}`),
+    ...Object.keys(options.force_words ?? {}).map((k) => `FORCE:${k}`),
+    ...Object.keys(options.symbols ?? {}),
+  ];
+  emitSimEvent({
+    kind: 'io_changed',
+    session_id: sessionId,
+    source: 'engine',
+    severity: 'info',
+    summary: `Updated I/O: ${changedKeys.slice(0, 6).join(', ')}${changedKeys.length > 6 ? '…' : ''}`,
+    data: { changed: changedKeys },
+  });
   return monitorSimulator(sessionId);
 }
 
@@ -4780,6 +4901,15 @@ export function onlineEditSimulatorPou(
     sess.raw_isp_bytes = nextBytes;
     sess.project_hash = computeContentHash('isp', nextBytes);
   }
+  seedCoverageInventory(sess);
+  emitSimEvent({
+    kind: 'online_edit',
+    session_id: sess.session_id,
+    source: 'mcp',
+    severity: 'info',
+    summary: `Online edit applied to POU ${pou.name} (${updatedKind})`,
+    data: { pou_name: pou.name, language: updatedKind, persisted_to_disk: persisted },
+  });
 
   return {
     success: true,
@@ -4916,6 +5046,15 @@ export function triggerSimulatorInterrupt(
     stOutputs = executeFbdPou(sess, targetPou).outputs_written;
   }
 
+  emitSimEvent({
+    kind: 'interrupt_triggered',
+    session_id: sess.session_id,
+    source: 'mcp',
+    severity: 'info',
+    summary: `Interrupt executed on POU ${targetPou.name}${targetLabel ? ` (label ${targetLabel})` : ''}`,
+    data: { pou: targetPou.name, label: targetLabel ?? null },
+  });
+
   return {
     success: true,
     status: 'INTERRUPT_EXECUTED',
@@ -5008,3 +5147,583 @@ export function analyzeSimulatorTrace(
     csv,
   };
 }
+
+// =============================================================================
+// Full-Stack Verification Facade & Workbench State Aggregator
+// =============================================================================
+
+function buildVerificationHostOps(): VerificationHostOps {
+  return {
+    readBit,
+    writeBit,
+    readWord,
+    writeWord,
+    evaluateConditionExpr,
+    stepSimulator,
+    controlSimulator,
+    forceAndWriteSimulator: (sessionId, options) => {
+      const sess = getSession(sessionId);
+      if (options.unforce && options.unforce.length > 0) {
+        if (options.unforce.some((u) => u.toUpperCase() === 'ALL')) {
+          sess.forcedBits.clear();
+          sess.forcedWords.clear();
+        } else {
+          for (const u of options.unforce) {
+            const addr = resolveHardwareOrWordKey(sess, u);
+            sess.forcedBits.delete(addr);
+            sess.forcedWords.delete(addr);
+          }
+        }
+      }
+      return forceAndWriteSimulator(sessionId, {
+        bits: options.bits,
+        words: options.words,
+        force_bits: options.force_bits,
+        force_words: options.force_words,
+      });
+    },
+    triggerInterrupt: (sessionId, taskName) => triggerSimulatorInterrupt(sessionId, { taskName }),
+  };
+}
+
+export function manageSimPlantTwin(
+  sessionId: string,
+  options: {
+    action: 'get' | 'list_presets' | 'load_preset' | 'set_enabled' | 'upsert_actuator' | 'upsert_analog' | 'remove_loop' | 'inject_fault' | 'toggle_fault' | 'clear_faults';
+    preset_id?: PlantTwinPresetId;
+    enabled?: boolean;
+    actuator?: ActuatorFeedbackLoop;
+    analog?: AnalogProcessLoop;
+    loop_id?: string;
+    fault?: Omit<InjectedFault, 'injected_at' | 'delay_queue'>;
+    fault_id?: string;
+    apply_suggested_invariants?: boolean;
+    source?: 'mcp' | 'workbench';
+  },
+) {
+  if (options.action === 'list_presets') {
+    return { success: true, presets: getPlantTwinPresets() };
+  }
+  const sess = getSession(sessionId);
+  const src = options.source ?? 'workbench';
+  const plant = sess.verification.plant;
+
+  if (options.action === 'load_preset') {
+    if (!options.preset_id) throw new FileTransformError('preset_id is required for load_preset');
+    loadPlantTwinPreset(sess, options.preset_id, {
+      apply_suggested_invariants: options.apply_suggested_invariants,
+      source: src,
+    });
+  } else if (options.action === 'set_enabled') {
+    plant.enabled = Boolean(options.enabled);
+    emitSimEvent({
+      kind: 'plant_updated',
+      session_id: sessionId,
+      source: src,
+      severity: 'info',
+      summary: `Virtual plant twin ${plant.enabled ? 'enabled' : 'disabled'}`,
+    });
+  } else if (options.action === 'upsert_actuator' && options.actuator) {
+    plant.enabled = true;
+    const idx = plant.actuator_loops.findIndex((l) => l.id === options.actuator!.id);
+    const entry: ActuatorFeedbackLoop = { ...options.actuator, current_state: false, pending_target: false, elapsed_delay_ms: 0 };
+    if (idx !== -1) plant.actuator_loops[idx] = entry;
+    else plant.actuator_loops.push(entry);
+    emitSimEvent({ kind: 'plant_updated', session_id: sessionId, source: src, severity: 'info', summary: `Updated actuator loop: ${entry.name}` });
+  } else if (options.action === 'upsert_analog' && options.analog) {
+    plant.enabled = true;
+    const idx = plant.analog_loops.findIndex((l) => l.id === options.analog!.id);
+    if (idx !== -1) plant.analog_loops[idx] = { ...options.analog };
+    else plant.analog_loops.push({ ...options.analog });
+    emitSimEvent({ kind: 'plant_updated', session_id: sessionId, source: src, severity: 'info', summary: `Updated analog loop: ${options.analog.name}` });
+  } else if (options.action === 'remove_loop' && options.loop_id) {
+    plant.actuator_loops = plant.actuator_loops.filter((l) => l.id !== options.loop_id);
+    plant.analog_loops = plant.analog_loops.filter((l) => l.id !== options.loop_id);
+    emitSimEvent({ kind: 'plant_updated', session_id: sessionId, source: src, severity: 'info', summary: `Removed plant loop ${options.loop_id}` });
+  } else if (options.action === 'inject_fault' && options.fault) {
+    const idx = plant.faults.findIndex((f) => f.id === options.fault!.id);
+    const full: InjectedFault = {
+      ...options.fault,
+      injected_at: new Date().toISOString(),
+      delay_queue: [],
+    };
+    if (idx !== -1) plant.faults[idx] = full;
+    else plant.faults.push(full);
+    applyPlantTwinPreScan(sess);
+    emitSimEvent({
+      kind: 'fault_changed',
+      session_id: sessionId,
+      source: src,
+      severity: full.enabled ? 'warning' : 'info',
+      summary: `${full.enabled ? 'Injected' : 'Updated'} fault "${full.name}" on ${full.target_addr} (${full.kind})`,
+      data: { id: full.id, enabled: full.enabled, target_addr: full.target_addr, kind: full.kind },
+    });
+  } else if (options.action === 'toggle_fault' && options.fault_id) {
+    const f = plant.faults.find((x) => x.id === options.fault_id);
+    if (!f) throw new FileTransformError(`Fault "${options.fault_id}" not found`);
+    f.enabled = options.enabled !== undefined ? Boolean(options.enabled) : !f.enabled;
+    f.injected_at = new Date().toISOString();
+    applyPlantTwinPreScan(sess);
+    emitSimEvent({
+      kind: 'fault_changed',
+      session_id: sessionId,
+      source: src,
+      severity: f.enabled ? 'warning' : 'info',
+      summary: `${f.enabled ? 'Activated' : 'Cleared'} fault: ${f.name}`,
+      data: { id: f.id, enabled: f.enabled },
+    });
+  } else if (options.action === 'clear_faults') {
+    for (const f of plant.faults) f.enabled = false;
+    emitSimEvent({
+      kind: 'fault_changed',
+      session_id: sessionId,
+      source: src,
+      severity: 'info',
+      summary: 'Cleared all injected plant faults',
+    });
+  }
+
+  return {
+    success: true,
+    session_id: sessionId,
+    plant: sess.verification.plant,
+    presets: getPlantTwinPresets(),
+  };
+}
+
+export function manageSimSafetyInvariants(
+  sessionId: string,
+  options: {
+    action: 'list' | 'add' | 'toggle' | 'delete' | 'clear_violations';
+    id?: string;
+    name?: string;
+    expression?: string;
+    description?: string;
+    severity?: 'critical' | 'warning';
+    stop_on_violation?: boolean;
+    enabled?: boolean;
+    source?: 'mcp' | 'workbench';
+  },
+) {
+  const sess = getSession(sessionId);
+  const src = options.source ?? 'workbench';
+  if (options.action === 'add') {
+    addSafetyInvariant(
+      sess,
+      {
+        id: options.id,
+        name: options.name ?? 'Safety Rule',
+        expression: options.expression ?? '',
+        description: options.description,
+        severity: options.severity,
+        stop_on_violation: options.stop_on_violation,
+        enabled: options.enabled,
+      },
+      src,
+    );
+  } else if (options.action === 'toggle' && options.id) {
+    const rule = sess.verification.invariants.find((r) => r.id === options.id);
+    if (!rule) throw new FileTransformError(`Safety invariant "${options.id}" not found`);
+    rule.enabled = options.enabled !== undefined ? Boolean(options.enabled) : !rule.enabled;
+  } else if (options.action === 'delete' && options.id) {
+    sess.verification.invariants = sess.verification.invariants.filter((r) => r.id !== options.id);
+  } else if (options.action === 'clear_violations') {
+    for (const r of sess.verification.invariants) {
+      r.violation_count = 0;
+      r.violations = [];
+      r.last_violated_scan = null;
+    }
+  }
+  return {
+    success: true,
+    session_id: sessionId,
+    invariants: sess.verification.invariants,
+    total_violations: sess.verification.invariants.reduce((acc, r) => acc + r.violation_count, 0),
+  };
+}
+
+export function getSimCoverageReport(sessionId: string, reset = false) {
+  const sess = getSession(sessionId);
+  if (reset) seedCoverageInventory(sess);
+  return {
+    success: true,
+    session_id: sessionId,
+    ...buildCoverageSummary(sess),
+  };
+}
+
+export function runSimSafetyAudit(sessionId: string) {
+  const sess = getSession(sessionId);
+  return {
+    success: true,
+    session_id: sessionId,
+    ...runPreDownloadSafetyAudit(sess),
+  };
+}
+
+export function manageSimSnapshots(
+  sessionId: string,
+  options: {
+    action: 'list' | 'capture' | 'restore' | 'delete' | 'diff';
+    name?: string;
+    note?: string;
+    from_name?: string;
+    to_name?: string;
+    source?: 'mcp' | 'workbench';
+  },
+) {
+  const sess = getSession(sessionId);
+  const src = options.source ?? 'workbench';
+  if (options.action === 'capture') {
+    const snap = captureSimSnapshot(sess, options.name || `snap_${sess.scan_count}`, options.note, src);
+    return { success: true, session_id: sessionId, snapshot: snap, snapshots: [...sess.verification.snapshots.values()] };
+  }
+  if (options.action === 'restore') {
+    if (!options.name) throw new FileTransformError('Snapshot name is required for restore');
+    const snap = restoreSimSnapshot(sess, options.name, src);
+    return { success: true, session_id: sessionId, restored: snap.name, scan_count: sess.scan_count };
+  }
+  if (options.action === 'delete') {
+    if (options.name) sess.verification.snapshots.delete(options.name);
+    return { success: true, session_id: sessionId, snapshots: [...sess.verification.snapshots.values()] };
+  }
+  if (options.action === 'diff') {
+    if (!options.from_name || !options.to_name) throw new FileTransformError('from_name and to_name are required for diff');
+    return { success: true, session_id: sessionId, diff: diffSimSnapshots(sess, options.from_name, options.to_name) };
+  }
+  return {
+    success: true,
+    session_id: sessionId,
+    snapshots: [...sess.verification.snapshots.values()].map((s) => ({
+      name: s.name,
+      note: s.note,
+      captured_at: s.captured_at,
+      scan_count: s.scan_count,
+      elapsed_ms: s.elapsed_ms,
+      mode: s.mode,
+    })),
+  };
+}
+
+export function runSimPowerCycle(
+  sessionId: string,
+  mode: 'WARM' | 'COLD',
+  source: 'mcp' | 'workbench' = 'workbench',
+) {
+  const sess = getSession(sessionId);
+  const audit = executePowerCycleAudit(sess, mode, buildVerificationHostOps(), source);
+  return { success: true, session_id: sessionId, audit };
+}
+
+export function runSimModbusProbe(
+  sessionId: string,
+  req: {
+    action?: 'table' | 'probe';
+    function_code?: number;
+    device?: string;
+    pdu_address?: number;
+    count?: number;
+    value?: number | boolean;
+    values?: Array<number | boolean>;
+    slave_id?: number;
+    source?: 'mcp' | 'workbench';
+  },
+) {
+  const sess = getSession(sessionId);
+  if (req.action === 'table' || !req.function_code) {
+    return {
+      success: true,
+      session_id: sessionId,
+      model: sess.model,
+      registers: buildLiveModbusRegisterTable(sess),
+      history: sess.verification.lastModbusHistory,
+    };
+  }
+  const probe = executeSimModbusProbe(
+    sess,
+    {
+      function_code: req.function_code,
+      device: req.device,
+      pdu_address: req.pdu_address,
+      count: req.count,
+      value: req.value,
+      values: req.values,
+      slave_id: req.slave_id,
+    },
+    buildVerificationHostOps(),
+    req.source ?? 'workbench',
+  );
+  return {
+    ...probe,
+    session_id: sessionId,
+    registers: buildLiveModbusRegisterTable(sess),
+    history: sess.verification.lastModbusHistory,
+  };
+}
+
+export function manageSimFatSuite(
+  sessionId: string,
+  options: {
+    action: 'default' | 'list' | 'save' | 'run' | 'report';
+    suite?: FatSuiteDocument;
+    suite_path?: string;
+    file_name?: string;
+    engineer_name?: string;
+    notes?: string;
+    save_to_workspace?: boolean;
+    source?: 'mcp' | 'workbench';
+  },
+) {
+  const sess = getSession(sessionId);
+  const src = options.source ?? 'workbench';
+
+  if (options.action === 'list') {
+    return { success: true, session_id: sessionId, suites: listSavedFatSuites(), default_suite: buildDefaultFatSuiteForSession(sess) };
+  }
+  if (options.action === 'default') {
+    return { success: true, session_id: sessionId, suite: buildDefaultFatSuiteForSession(sess) };
+  }
+  if (options.action === 'save') {
+    const suite = options.suite ?? buildDefaultFatSuiteForSession(sess);
+    const saved = saveFatSuiteToWorkspace(suite, options.file_name);
+    return { success: true, session_id: sessionId, ...saved, suites: listSavedFatSuites() };
+  }
+  if (options.action === 'run') {
+    let suite = options.suite;
+    if (!suite && options.suite_path) {
+      const raw = readFileBuffer(options.suite_path).toString('utf-8');
+      suite = JSON.parse(raw) as FatSuiteDocument;
+    }
+    if (!suite) suite = buildDefaultFatSuiteForSession(sess);
+    const result = runFatSuite(sess, suite, buildVerificationHostOps(), src);
+    return { success: true, session_id: sessionId, result };
+  }
+  if (options.action === 'report') {
+    const rep = generateFatSignOffReport(sess, {
+      engineer_name: options.engineer_name,
+      notes: options.notes,
+      save_to_workspace: options.save_to_workspace,
+      source: src,
+    });
+    return { success: true, session_id: sessionId, ...rep };
+  }
+  throw new FileTransformError(`Unknown FAT suite action "${String(options.action)}"`);
+}
+
+export function clearAllSimForces(sessionId: string, source: 'mcp' | 'workbench' = 'workbench') {
+  const sess = getSession(sessionId);
+  const clearedCount = sess.forcedBits.size + sess.forcedWords.size;
+  sess.forcedBits.clear();
+  sess.forcedWords.clear();
+  emitSimEvent({
+    kind: 'io_changed',
+    session_id: sessionId,
+    source,
+    severity: 'info',
+    summary: `Cleared all active forces (${clearedCount} item(s))`,
+    data: { cleared_forces: clearedCount },
+  });
+  return monitorSimulator(sessionId);
+}
+
+export function getWorkbenchSnapshot(sessionId: string) {
+  const sess = getSession(sessionId);
+  const coverage = buildCoverageSummary(sess);
+  const audit = runPreDownloadSafetyAudit(sess);
+  const diag = profileSimulatorSession(sessionId, {});
+
+  const rungTraceByKey = new Map<string, SimNetworkTrace>();
+  for (const t of sess.lastRungTrace) {
+    rungTraceByKey.set(`${t.pou}#${t.network_index}`, t);
+  }
+  const stTraceByPou = new Map<string, SimStTrace>();
+  for (const t of sess.lastStTrace) stTraceByPou.set(t.pou, t);
+  const sfcTraceByPou = new Map<string, SimSfcTrace>();
+  for (const t of sess.lastSfcTrace) sfcTraceByPou.set(t.pou, t);
+  const fbdTraceByPou = new Map<string, SimFbdTrace>();
+  for (const t of sess.lastFbdTrace) fbdTraceByPou.set(t.pou, t);
+
+  const pous = sess.pouPrograms.map((p) => {
+    const lang = langCodeToSimLang(p.lang);
+    const covRow = coverage.by_pou.find((c) => c.pou === p.name);
+    const sfcState = sess.sfcStates.get(p.name);
+    return {
+      name: p.name,
+      lang,
+      pou_type: p.pouType === '1' ? 'FB' : p.pouType === '2' ? 'FC' : 'PRG',
+      active: p.active,
+      coverage_percent: covRow?.percent ?? 100,
+      networks: p.networks.map((n) => {
+        const tr = rungTraceByKey.get(`${p.name}#${n.index}`);
+        const cov = sess.verification.coverage.ldRungs.get(`${p.name}#${n.index}`);
+        return {
+          index: n.index,
+          net_id: n.net_id,
+          label: n.label,
+          active: n.active,
+          il: n.il.map(([op, a]) => (a.length ? `${op} ${a.join(' ')}` : op)),
+          energized: tr?.energized ?? false,
+          skipped: tr?.skipped ?? false,
+          outputs_written: tr?.outputs_written ?? {},
+          evaluated_count: cov?.evaluated ?? 0,
+          energized_count: cov?.energized ?? 0,
+        };
+      }),
+      st_code: p.stCode,
+      st_trace: stTraceByPou.get(p.name) ?? null,
+      sfc_chart: p.sfcChart ?? null,
+      sfc_trace: sfcTraceByPou.get(p.name) ?? null,
+      sfc_steps_runtime: sfcState
+        ? Object.fromEntries([...sfcState.steps.entries()].map(([k, v]) => [k, { active: v.active, elapsed_ms: v.elapsedMs }]))
+        : {},
+      fbd_diagram: p.fbdDiagram ?? null,
+      fbd_trace: fbdTraceByPou.get(p.name) ?? null,
+    };
+  });
+
+  // Build rich watch & I/O table combining default watch list, symbols, active bits/words, and forced devices
+  const watchItems: Array<{
+    address: string;
+    symbol: string | null;
+    kind: 'bit' | 'word' | 'timer' | 'counter';
+    value: boolean | number;
+    forced: boolean;
+    retained: boolean;
+    extra?: string;
+  }> = [];
+  const seen = new Set<string>();
+  const addrToSym = new Map<string, string>();
+  for (const [name, entry] of sess.symbols.entries()) {
+    if (entry.address) addrToSym.set(normAddr(entry.address), name);
+  }
+
+  const pushAddr = (raw: string) => {
+    const addr = normAddr(raw);
+    if (!addr || seen.has(addr) || /^M10(0|1)\d$|^SM\d+$|^D101\d$|^D1220$|^SR41\d$/i.test(addr)) return;
+    seen.add(addr);
+    if (/^T\d+$/.test(addr)) {
+      const t = sess.timers.get(addr) ?? { pv: 0, sv: 0, done: false, prevIn: false, accMs: 0, baseMs: timerTimebaseMs(addr) };
+      watchItems.push({
+        address: addr,
+        symbol: addrToSym.get(addr) ?? null,
+        kind: 'timer',
+        value: t.pv,
+        forced: sess.forcedBits.has(addr) || sess.forcedWords.has(addr),
+        retained: isDeviceRetained(addr, sess.retainConfig),
+        extra: `SV=${t.sv} Q=${t.done ? '1' : '0'}`,
+      });
+    } else if (/^C\d+$/.test(addr)) {
+      const c = sess.counters.get(addr) ?? { pv: 0, sv: 0, done: false, prevIn: false };
+      watchItems.push({
+        address: addr,
+        symbol: addrToSym.get(addr) ?? null,
+        kind: 'counter',
+        value: c.pv,
+        forced: sess.forcedBits.has(addr) || sess.forcedWords.has(addr),
+        retained: isDeviceRetained(addr, sess.retainConfig),
+        extra: `SV=${c.sv} Q=${c.done ? '1' : '0'}`,
+      });
+    } else if (isBitAddress(addr)) {
+      watchItems.push({
+        address: addr,
+        symbol: addrToSym.get(addr) ?? null,
+        kind: 'bit',
+        value: readBit(sess, addr),
+        forced: sess.forcedBits.has(addr),
+        retained: isDeviceRetained(addr, sess.retainConfig),
+      });
+    } else if (/^(D|R|V|Z|E)\d+$/.test(addr)) {
+      watchItems.push({
+        address: addr,
+        symbol: addrToSym.get(addr) ?? null,
+        kind: 'word',
+        value: readWord(sess, addr),
+        forced: sess.forcedWords.has(addr),
+        retained: isDeviceRetained(addr, sess.retainConfig),
+      });
+    } else {
+      const sym = resolveSymbol(sess, raw);
+      if (sym) {
+        const mappedAddr = sym.entry.address ? normAddr(sym.entry.address) : sym.key;
+        if (seen.has(mappedAddr)) return;
+        seen.add(mappedAddr);
+        const isBool = sym.entry.type.toUpperCase() === 'BOOL' || (sym.entry.address !== null && isBitAddress(sym.entry.address));
+        watchItems.push({
+          address: mappedAddr,
+          symbol: sym.key,
+          kind: isBool ? 'bit' : 'word',
+          value: isBool ? readBit(sess, sym.key) : readWord(sess, sym.key),
+          forced: sym.entry.address
+            ? sess.forcedBits.has(mappedAddr) || sess.forcedWords.has(mappedAddr)
+            : false,
+          retained: sym.entry.address ? isDeviceRetained(sym.entry.address, sess.retainConfig) : false,
+        });
+      }
+    }
+  };
+
+  for (const a of ['X0', 'X1', 'X2', 'X3', 'X4', 'X5', 'Y0', 'Y1', 'Y2', 'M0', 'M1', 'T0', 'C0', 'D0', 'D10', 'D20', 'D100', 'D200']) {
+    pushAddr(a);
+  }
+  for (const a of sess.watchLists.get('default') ?? []) pushAddr(a);
+  for (const a of sess.forcedBits.keys()) pushAddr(a);
+  for (const a of sess.forcedWords.keys()) pushAddr(a);
+  for (const a of sess.bits.keys()) {
+    if (sess.bits.get(a)) pushAddr(a);
+  }
+  for (const a of sess.words.keys()) {
+    if ((sess.words.get(a) ?? 0) !== 0) pushAddr(a);
+  }
+  for (const [symName, entry] of sess.symbols.entries()) {
+    pushAddr(entry.address || symName);
+  }
+
+  return {
+    success: true,
+    session_id: sess.session_id,
+    project_path: sess.project_path,
+    project_hash: sess.project_hash,
+    model: sess.model,
+    mode: sess.mode,
+    scan_count: sess.scan_count,
+    elapsed_ms: sess.elapsed_ms,
+    scan_interval_ms: sess.scan_interval_ms,
+    last_scan_at: sess.last_scan_at,
+    pous,
+    tasks: sess.tasks,
+    watch_items: watchItems.slice(0, 120),
+    active_forces: {
+      bits: Object.fromEntries(sess.forcedBits.entries()),
+      words: Object.fromEntries(sess.forcedWords.entries()),
+    },
+    timers: Object.fromEntries([...sess.timers.entries()].map(([k, v]) => [k, { pv: v.pv, sv: v.sv, done: v.done, baseMs: v.baseMs }])),
+    counters: Object.fromEntries([...sess.counters.entries()].map(([k, v]) => [k, { pv: v.pv, sv: v.sv, done: v.done }])),
+    bits: Object.fromEntries([...sess.bits.entries()].filter(([, v]) => v)),
+    words: Object.fromEntries([...sess.words.entries()].filter(([, v]) => v !== 0)),
+    trace_buffer: sess.traceBuffer,
+    breakpoints: sess.breakpoints,
+    last_breakpoint_hit: sess.lastBreakpointHit,
+    plant: sess.verification.plant,
+    plant_presets: getPlantTwinPresets(),
+    invariants: sess.verification.invariants,
+    coverage,
+    audit,
+    diagnostics: diag,
+    snapshots: [...sess.verification.snapshots.values()].map((s) => ({
+      name: s.name,
+      note: s.note,
+      captured_at: s.captured_at,
+      scan_count: s.scan_count,
+      elapsed_ms: s.elapsed_ms,
+      mode: s.mode,
+    })),
+    power_cycle_audit: sess.verification.lastPowerCycleAudit,
+    fat_run: sess.verification.lastFatRun,
+    default_fat_suite: buildDefaultFatSuiteForSession(sess),
+    saved_fat_suites: listSavedFatSuites(),
+    modbus_registers: buildLiveModbusRegisterTable(sess),
+    modbus_history: sess.verification.lastModbusHistory,
+    recent_events: getRecentSimEvents(sess.session_id, 60),
+  };
+}
+

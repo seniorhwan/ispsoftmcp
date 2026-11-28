@@ -11,6 +11,6 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true
   },
-  "include": ["server.ts", "stdio.ts", "src/**/*.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": ["server.ts", "stdio.ts", "src/ispsoft/**/*.ts"],
+  "exclude": ["node_modules", "dist", "dist-web", "src/web"]
 }

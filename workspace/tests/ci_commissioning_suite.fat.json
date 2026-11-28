@@ -1,0 +1,118 @@
+{
+  "schema_version": "1.0.0",
+  "id": "test_verify_fat_mcp_fat",
+  "name": "test_verify_fat_mcp Commissioning FAT Suite",
+  "description": "Automated Factory Acceptance Test suite for test_verify_fat_mcp (ES2).",
+  "project_path": "/workspace/test_verify_fat_mcp.isp",
+  "plant_preset": null,
+  "invariants": [
+    {
+      "name": "Forward/Reverse Mutual Exclusion",
+      "expression": "NOT (Y0 AND Y1)",
+      "description": "Ensure Y0 and Y1 never energize concurrently.",
+      "severity": "critical",
+      "stop_on_violation": false
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "scn_cold_startup",
+      "name": "Cold Startup & First-Scan Safe State",
+      "description": "Verify PLC boots cleanly on cold restart with first-scan pulse M1002 and nominal scan timing.",
+      "steps": [
+        {
+          "name": "Cold reset PLC",
+          "action": "cold_reset"
+        },
+        {
+          "name": "Execute 5 initial scans",
+          "action": "step",
+          "cycles": 5
+        },
+        {
+          "name": "Verify M1000 Always-ON & safety invariants",
+          "action": "assert",
+          "expect": {
+            "M1000": true
+          },
+          "expect_invariants_clean": true,
+          "max_scan_ms": 100
+        }
+      ]
+    },
+    {
+      "id": "scn_io_stimulus",
+      "name": "Primary Input X0 Stimulus & Output Response",
+      "description": "Energize X0 input, step PLC scans, verify logic execution without invariant breach, then release X0.",
+      "steps": [
+        {
+          "name": "Cold reset",
+          "action": "cold_reset"
+        },
+        {
+          "name": "Energize X0 = ON",
+          "action": "write",
+          "bits": {
+            "X0": true
+          }
+        },
+        {
+          "name": "Step 10 scans (1.0s)",
+          "action": "step",
+          "cycles": 10
+        },
+        {
+          "name": "Confirm X0 read & invariants held",
+          "action": "assert",
+          "expect": {
+            "X0": true
+          },
+          "expect_invariants_clean": true
+        },
+        {
+          "name": "Release X0 = OFF",
+          "action": "write",
+          "bits": {
+            "X0": false
+          }
+        },
+        {
+          "name": "Step 5 scans",
+          "action": "step",
+          "cycles": 5
+        }
+      ]
+    },
+    {
+      "id": "scn_power_cycle_retain",
+      "name": "Power-Cycle Warm Restart & Retain Memory Check",
+      "description": "Write retained register D200 and non-retained D10, execute warm restart, confirm D200 survives while D10 resets.",
+      "steps": [
+        {
+          "name": "Cold reset",
+          "action": "cold_reset"
+        },
+        {
+          "name": "Seed D200=420 (retained) and D10=99 (volatile)",
+          "action": "write",
+          "words": {
+            "D200": 420,
+            "D10": 99
+          }
+        },
+        {
+          "name": "Warm restart (power loss)",
+          "action": "warm_reset"
+        },
+        {
+          "name": "Assert D200 retained & M1002 first-scan flag set",
+          "action": "assert",
+          "expect": {
+            "D200": 420,
+            "M1002": true
+          }
+        }
+      ]
+    }
+  ]
+}

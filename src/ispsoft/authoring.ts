@@ -1287,7 +1287,10 @@ export function buildProjectFromBundle(bundle: ProjectBundleInput): {
         code: p.code,
         sfcChart: p.sfc,
         fbdDiagram: p.fbd,
-        assignToTask: false,
+        assignToTask:
+          (!bundle.tasks || bundle.tasks.length === 0) &&
+          (p.pou_type ?? 'PRG') === 'PRG' &&
+          p.active !== false,
       },
       nl,
     );

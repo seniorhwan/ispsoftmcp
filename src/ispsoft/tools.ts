@@ -112,19 +112,34 @@ import {
   controlSimulator,
   dumpSimulatorMemory,
   forceAndWriteSimulator,
+  getSimCoverageReport,
   listSimulatorSessions,
   manageBreakpoints,
+  manageSimFatSuite,
   manageSimIoModules,
+  manageSimPlantTwin,
+  manageSimSafetyInvariants,
+  manageSimSnapshots,
   manageWatchTable,
   monitorSimulator,
   onlineEditSimulatorPou,
   profileSimulatorSession,
   reloadSimulatorSession,
+  runSimModbusProbe,
+  runSimPowerCycle,
+  runSimSafetyAudit,
   runSimulatorSequence,
   startSimulatorSession,
   stepSimulatorUntil,
   triggerSimulatorInterrupt,
 } from './simulator.js';
+import type {
+  ActuatorFeedbackLoop,
+  AnalogProcessLoop,
+  FatSuiteDocument,
+  InjectedFault,
+  PlantTwinPresetId,
+} from './simVerification.js';
 import {
   STANDARD_ERROR_CODES,
   ToolAnnotations,
@@ -4442,6 +4457,334 @@ export const MCP_TOOLS: McpToolDef[] = [
         return analyzeSimulatorTrace(String(args.session_id ?? ''), {
           addresses: Array.isArray(args.addresses) ? args.addresses.map(String) : undefined,
           format: args.format === 'csv' ? 'csv' : 'summary',
+        });
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_plant_twin',
+    description: 'Configure closed-loop Virtual Plant Twin presets (motor_starter, batch_tank, conveyor_diverter), custom actuator/analog loops, and deterministic fault injection (stuck_high, stuck_low, sensor_wire_break, sensor_drift, sensor_bias, actuator_delay, chatter_bounce) on a live simulator session.',
+    category: 'Verification & Commissioning',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        session_id: { type: 'string', description: 'Active simulator session ID (optional for list_presets)' },
+        action: {
+          type: 'string',
+          enum: [
+            'get',
+            'list_presets',
+            'load_preset',
+            'set_enabled',
+            'upsert_actuator',
+            'upsert_analog',
+            'remove_loop',
+            'inject_fault',
+            'toggle_fault',
+            'clear_faults',
+          ],
+        },
+        preset_id: { type: 'string', enum: ['motor_starter', 'batch_tank', 'conveyor_diverter'] },
+        enabled: { type: 'boolean' },
+        loop_id: { type: 'string' },
+        fault_id: { type: 'string' },
+        apply_suggested_invariants: { type: 'boolean', default: true },
+        actuator: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            name: { type: 'string' },
+            command_addr: { type: 'string' },
+            feedback_addr: { type: 'string' },
+            delay_ms: { type: 'number' },
+            invert_feedback: { type: 'boolean' },
+            enabled: { type: 'boolean' },
+          },
+        },
+        analog: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            name: { type: 'string' },
+            unit: { type: 'string' },
+            pv_addr: { type: 'string' },
+            pv_value: { type: 'number' },
+            min_value: { type: 'number' },
+            max_value: { type: 'number' },
+            fill_cmd_addr: { type: 'string' },
+            drain_cmd_addr: { type: 'string' },
+            fill_rate_per_sec: { type: 'number' },
+            drain_rate_per_sec: { type: 'number' },
+            ambient_drift_per_sec: { type: 'number' },
+            high_switch_addr: { type: 'string' },
+            high_threshold: { type: 'number' },
+            low_switch_addr: { type: 'string' },
+            low_threshold: { type: 'number' },
+            enabled: { type: 'boolean' },
+          },
+        },
+        fault: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            name: { type: 'string' },
+            target_addr: { type: 'string' },
+            kind: {
+              type: 'string',
+              enum: [
+                'stuck_high',
+                'stuck_low',
+                'wire_break',
+                'fail_to_start',
+                'chatter',
+                'delay',
+                'analog_drift',
+                'estop_trip',
+              ],
+            },
+            enabled: { type: 'boolean' },
+            param: { type: 'number' },
+            notes: { type: 'string' },
+          },
+        },
+      },
+    },
+    handler: (args) => {
+      try {
+        const action = String(args.action ?? 'get') as Parameters<typeof manageSimPlantTwin>[1]['action'];
+        return manageSimPlantTwin(String(args.session_id ?? ''), {
+          action,
+          preset_id: typeof args.preset_id === 'string' ? (args.preset_id as PlantTwinPresetId) : undefined,
+          enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+          loop_id: typeof args.loop_id === 'string' ? args.loop_id : undefined,
+          fault_id: typeof args.fault_id === 'string' ? args.fault_id : undefined,
+          apply_suggested_invariants: typeof args.apply_suggested_invariants === 'boolean' ? args.apply_suggested_invariants : undefined,
+          actuator: args.actuator && typeof args.actuator === 'object' ? (args.actuator as ActuatorFeedbackLoop) : undefined,
+          analog: args.analog && typeof args.analog === 'object' ? (args.analog as AnalogProcessLoop) : undefined,
+          fault: args.fault && typeof args.fault === 'object' ? (args.fault as Omit<InjectedFault, 'injected_at' | 'delay_queue'>) : undefined,
+          source: 'mcp',
+        });
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_safety_invariants',
+    description: 'Manage continuous safety invariants (e.g. "!(Y0 && Y1)", "D100 <= 950") evaluated on every PLC scan with optional auto-stop on violation, plus Pre-Download Static Safety & Double-Coil Audit.',
+    category: 'Verification & Commissioning',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id', 'action'],
+      properties: {
+        session_id: { type: 'string' },
+        action: { type: 'string', enum: ['list', 'add', 'toggle', 'delete', 'clear_violations', 'audit'] },
+        id: { type: 'string' },
+        name: { type: 'string' },
+        expression: { type: 'string', description: 'Boolean invariant expression that MUST stay true every scan, e.g. "!(Y0 && Y1)"' },
+        description: { type: 'string' },
+        severity: { type: 'string', enum: ['critical', 'warning'], default: 'critical' },
+        stop_on_violation: { type: 'boolean', default: true },
+        enabled: { type: 'boolean', default: true },
+      },
+    },
+    handler: (args) => {
+      try {
+        const sid = String(args.session_id ?? '');
+        if (args.action === 'audit') {
+          return runSimSafetyAudit(sid);
+        }
+        return manageSimSafetyInvariants(sid, {
+          action: String(args.action ?? 'list') as 'list' | 'add' | 'toggle' | 'delete' | 'clear_violations',
+          id: typeof args.id === 'string' ? args.id : undefined,
+          name: typeof args.name === 'string' ? args.name : undefined,
+          expression: typeof args.expression === 'string' ? args.expression : undefined,
+          description: typeof args.description === 'string' ? args.description : undefined,
+          severity: args.severity === 'warning' ? 'warning' : 'critical',
+          stop_on_violation: typeof args.stop_on_violation === 'boolean' ? args.stop_on_violation : undefined,
+          enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+          source: 'mcp',
+        });
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_coverage',
+    description: 'Read or reset live PLC logic execution coverage across LD rungs (evaluated & energized), ST branches, SFC steps/transitions, and FBD blocks, including uncovered paths.',
+    category: 'Verification & Commissioning',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string' },
+        reset: { type: 'boolean', default: false },
+      },
+    },
+    handler: (args) => {
+      try {
+        return getSimCoverageReport(String(args.session_id ?? ''), Boolean(args.reset));
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_power_cycle',
+    description: 'Simulate a PLC Warm Restart (preserves latched/retained devices per Retain Config) or Cold Restart (clears all memory and reloads Device Init) with a full Retain Memory Survival Audit.',
+    category: 'Verification & Commissioning',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id', 'mode'],
+      properties: {
+        session_id: { type: 'string' },
+        mode: { type: 'string', enum: ['WARM', 'COLD'] },
+      },
+    },
+    handler: (args) => {
+      try {
+        const mode = String(args.mode ?? 'WARM').toUpperCase() === 'COLD' ? 'COLD' : 'WARM';
+        return runSimPowerCycle(String(args.session_id ?? ''), mode, 'mcp');
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_snapshots',
+    description: 'Capture, list, restore, delete, or diff named PLC state snapshots (bits, words, timers, counters, SFC steps, active forces) for time-travel verification debugging.',
+    category: 'Verification & Commissioning',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id', 'action'],
+      properties: {
+        session_id: { type: 'string' },
+        action: { type: 'string', enum: ['list', 'capture', 'restore', 'delete', 'diff'] },
+        name: { type: 'string' },
+        note: { type: 'string' },
+        from_name: { type: 'string' },
+        to_name: { type: 'string' },
+      },
+    },
+    handler: (args) => {
+      try {
+        return manageSimSnapshots(String(args.session_id ?? ''), {
+          action: String(args.action ?? 'list') as 'list' | 'capture' | 'restore' | 'delete' | 'diff',
+          name: typeof args.name === 'string' ? args.name : undefined,
+          note: typeof args.note === 'string' ? args.note : undefined,
+          from_name: typeof args.from_name === 'string' ? args.from_name : undefined,
+          to_name: typeof args.to_name === 'string' ? args.to_name : undefined,
+          source: 'mcp',
+        });
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_modbus_probe',
+    description: 'Inspect the live Delta PLC Modbus register map (0x/1x/4x) or execute a live Modbus RTU/TCP function code probe (FC01/02/03/04/05/06/15/16) directly against simulator memory.',
+    category: 'Verification & Commissioning',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string' },
+        action: { type: 'string', enum: ['table', 'probe'], default: 'probe' },
+        function_code: { type: 'integer', description: 'Modbus FC: 1, 2, 3, 4, 5, 6, 15, or 16' },
+        device: { type: 'string', description: 'Delta PLC device address (e.g. D100, Y0, M0, X0)' },
+        pdu_address: { type: 'integer', description: 'Optional raw 0-based Modbus PDU address if device is omitted' },
+        count: { type: 'integer', default: 1 },
+        value: { type: 'number', description: 'Single value for FC05 (0/1) or FC06 (16-bit integer)' },
+        values: { type: 'array', items: { type: 'number' }, description: 'Multiple values for FC15/FC16' },
+        slave_id: { type: 'integer', default: 1 },
+      },
+    },
+    handler: (args) => {
+      try {
+        return runSimModbusProbe(String(args.session_id ?? ''), {
+          action: args.action === 'table' ? 'table' : 'probe',
+          function_code: typeof args.function_code === 'number' ? args.function_code : undefined,
+          device: typeof args.device === 'string' ? args.device : undefined,
+          pdu_address: typeof args.pdu_address === 'number' ? args.pdu_address : undefined,
+          count: typeof args.count === 'number' ? args.count : undefined,
+          value: typeof args.value === 'number' || typeof args.value === 'boolean' ? args.value : undefined,
+          values: Array.isArray(args.values) ? (args.values as Array<number | boolean>) : undefined,
+          slave_id: typeof args.slave_id === 'number' ? args.slave_id : undefined,
+          source: 'mcp',
+        });
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_sim_fat_suite',
+    description: 'List, generate default, save (.fat.json), execute automated Factory Acceptance Test (FAT) suites, or export audit-ready FAT Sign-Off Reports (HTML/JSON/CSV) bound to project_content_hash.',
+    category: 'Verification & Commissioning',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id', 'action'],
+      properties: {
+        session_id: { type: 'string' },
+        action: { type: 'string', enum: ['default', 'list', 'save', 'run', 'report'] },
+        suite_path: { type: 'string', description: 'Workspace path to a saved .fat.json suite' },
+        file_name: { type: 'string', description: 'File name when saving a .fat.json suite' },
+        engineer_name: { type: 'string', description: 'Commissioning engineer name for FAT sign-off report' },
+        notes: { type: 'string', description: 'Sign-off notes for FAT report' },
+        save_to_workspace: { type: 'boolean', default: true },
+        suite: {
+          type: 'object',
+          properties: {
+            version: { type: 'string' },
+            name: { type: 'string' },
+            description: { type: 'string' },
+            project_path: { type: 'string' },
+            plant_preset: { type: 'string' },
+            scenarios: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  name: { type: 'string' },
+                  description: { type: 'string' },
+                  steps: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        name: { type: 'string' },
+                        action: { type: 'string' },
+                        cycles: { type: 'integer' },
+                        condition: { type: 'string' },
+                        max_cycles: { type: 'integer' },
+                        preset_id: { type: 'string' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    handler: (args) => {
+      try {
+        return manageSimFatSuite(String(args.session_id ?? ''), {
+          action: String(args.action ?? 'list') as 'default' | 'list' | 'save' | 'run' | 'report',
+          suite: args.suite && typeof args.suite === 'object' ? (args.suite as FatSuiteDocument) : undefined,
+          suite_path: typeof args.suite_path === 'string' ? args.suite_path : undefined,
+          file_name: typeof args.file_name === 'string' ? args.file_name : undefined,
+          engineer_name: typeof args.engineer_name === 'string' ? args.engineer_name : undefined,
+          notes: typeof args.notes === 'string' ? args.notes : undefined,
+          save_to_workspace: typeof args.save_to_workspace === 'boolean' ? args.save_to_workspace : true,
+          source: 'mcp',
         });
       } catch (e) {
         return { success: false, error: errMsg(e) };

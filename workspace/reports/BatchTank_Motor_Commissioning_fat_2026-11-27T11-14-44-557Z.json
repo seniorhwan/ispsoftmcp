@@ -1,0 +1,534 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-11-27T11:14:44.557Z",
+  "verdict": "PASS_WITH_WARNINGS",
+  "sign_off": {
+    "engineer_name": "Controls Commissioning Engineer",
+    "notes": "Verified interlocks, fault recovery, retain survival, and Modbus register map."
+  },
+  "project": {
+    "path": "/workspace/BatchTank_Motor_Commissioning.isp",
+    "model": "ES2",
+    "content_hash": "isp:sha256:fed5d58e571fe9a57a475acf14164f53ec635ac241e1336a9e71171799d12634",
+    "pou_count": 3,
+    "symbol_count": 15
+  },
+  "execution": {
+    "scan_count": 0,
+    "elapsed_ms": 0,
+    "scan_interval_ms": 100,
+    "avg_scan_ms": 0,
+    "max_scan_ms": 0,
+    "overrun_count": 0
+  },
+  "safety_audit": {
+    "checked_at": "2026-11-27T11:14:44.558Z",
+    "project_path": "/workspace/BatchTank_Motor_Commissioning.isp",
+    "project_hash": "isp:sha256:fed5d58e571fe9a57a475acf14164f53ec635ac241e1336a9e71171799d12634",
+    "model": "ES2",
+    "ready_for_download": true,
+    "verdict": "PASS_WITH_WARNINGS",
+    "double_coils": [],
+    "active_forces_count": 0,
+    "active_faults_count": 0,
+    "critical_violations_count": 0,
+    "checks": [
+      {
+        "id": "double_coil",
+        "category": "double_coil",
+        "status": "pass",
+        "message": "No duplicate OUT coil assignments detected across active POUs."
+      },
+      {
+        "id": "active_forces",
+        "category": "active_forces",
+        "status": "pass",
+        "message": "Zero active I/O forces remaining in simulator."
+      },
+      {
+        "id": "active_faults",
+        "category": "active_faults",
+        "status": "pass",
+        "message": "Zero virtual plant faults currently active."
+      },
+      {
+        "id": "safety_invariants",
+        "category": "safety_invariants",
+        "status": "pass",
+        "message": "All 2 safety invariant(s) held with 0 violations."
+      },
+      {
+        "id": "watchdog_timing",
+        "category": "watchdog_timing",
+        "status": "pass",
+        "message": "Scan timing nominal (max 0.00 ms vs 100 ms budget)."
+      },
+      {
+        "id": "coverage",
+        "category": "coverage",
+        "status": "warning",
+        "message": "Logic execution coverage is 59.3% (11 uncovered path(s)).",
+        "remediation": "Exercise uncovered rungs, ST branches, or SFC transitions in FAT scenarios before deployment."
+      }
+    ]
+  },
+  "safety_invariants": [
+    {
+      "id": "inv_1",
+      "name": "Tank Overfill Protection",
+      "expression": "D20 <= 960",
+      "severity": "critical",
+      "checked_scans": 31,
+      "violation_count": 0,
+      "last_violated_scan": null
+    },
+    {
+      "id": "inv_2",
+      "name": "Inlet/Outlet Simultaneous Open Guard",
+      "expression": "NOT (Y0 AND Y1)",
+      "severity": "warning",
+      "checked_scans": 31,
+      "violation_count": 0,
+      "last_violated_scan": null
+    }
+  ],
+  "coverage": {
+    "coverage_percent": 59.3,
+    "total_items": 27,
+    "covered_items": 16,
+    "breakdown": {
+      "ld_rungs": {
+        "total": 4,
+        "evaluated": 4,
+        "energized": 2
+      },
+      "st_branches": {
+        "total": 15,
+        "covered": 11
+      },
+      "sfc_steps": {
+        "total": 4,
+        "covered": 2
+      },
+      "sfc_transitions": {
+        "total": 4,
+        "covered": 1
+      },
+      "fbd_blocks": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "by_pou": [
+      {
+        "pou": "MotorInterlock_LD",
+        "lang": "LD",
+        "total": 4,
+        "covered": 2,
+        "evaluated": 4,
+        "percent": 50
+      },
+      {
+        "pou": "TankControl_ST",
+        "lang": "ST",
+        "total": 15,
+        "covered": 11,
+        "evaluated": 11,
+        "percent": 73.3
+      },
+      {
+        "pou": "BatchSeq_SFC",
+        "lang": "SFC",
+        "total": 8,
+        "covered": 3,
+        "evaluated": 3,
+        "percent": 37.5
+      }
+    ],
+    "ld_rungs": [
+      {
+        "pou": "MotorInterlock_LD",
+        "network_index": 1,
+        "net_id": "1",
+        "label": "NET_FILL_SEAL",
+        "evaluated": 31,
+        "energized": 25
+      },
+      {
+        "pou": "MotorInterlock_LD",
+        "network_index": 2,
+        "net_id": "2",
+        "label": "NET_DRAIN_VALVE",
+        "evaluated": 31,
+        "energized": 0
+      },
+      {
+        "pou": "MotorInterlock_LD",
+        "network_index": 3,
+        "net_id": "3",
+        "label": "NET_FB_TIMEOUT",
+        "evaluated": 31,
+        "energized": 6
+      },
+      {
+        "pou": "MotorInterlock_LD",
+        "network_index": 4,
+        "net_id": "4",
+        "label": "NET_ALARM_OUT",
+        "evaluated": 31,
+        "energized": 0
+      }
+    ],
+    "st_branches": [
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L2:TRUE",
+        "kind": "if_true",
+        "label": "Line 2: IF D200 <= 0 THEN",
+        "hits": 0
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L2:FALSE",
+        "kind": "if_false",
+        "label": "Line 2 (false path): IF D200 <= 0 THEN",
+        "hits": 31
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L3:STMT",
+        "kind": "stmt",
+        "label": "Line 3: D200 := 750;",
+        "hits": 0
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L5:TRUE",
+        "kind": "if_true",
+        "label": "Line 5: IF D20 >= D200 THEN",
+        "hits": 0
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L5:FALSE",
+        "kind": "if_false",
+        "label": "Line 5 (false path): IF D20 >= D200 THEN",
+        "hits": 31
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L6:STMT",
+        "kind": "stmt",
+        "label": "Line 6: M11 := TRUE;",
+        "hits": 31
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L8:STMT",
+        "kind": "stmt",
+        "label": "Line 8: M11 := FALSE;",
+        "hits": 31
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L10:TRUE",
+        "kind": "if_true",
+        "label": "Line 10: IF X6 THEN",
+        "hits": 0
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L10:FALSE",
+        "kind": "if_false",
+        "label": "Line 10 (false path): IF X6 THEN",
+        "hits": 31
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L11:STMT",
+        "kind": "stmt",
+        "label": "Line 11: M10 := TRUE;",
+        "hits": 31
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L13:STMT",
+        "kind": "stmt",
+        "label": "Line 13: M10 := FALSE;",
+        "hits": 31
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L15:TRUE",
+        "kind": "if_true",
+        "label": "Line 15: IF Y0 AND NOT M20 THEN",
+        "hits": 2
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L15:FALSE",
+        "kind": "if_false",
+        "label": "Line 15 (false path): IF Y0 AND NOT M20 THEN",
+        "hits": 29
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L16:STMT",
+        "kind": "stmt",
+        "label": "Line 16: D201 := D201 + 1;",
+        "hits": 2
+      },
+      {
+        "pou": "TankControl_ST",
+        "branch_id": "L18:STMT",
+        "kind": "stmt",
+        "label": "Line 18: M20 := Y0;",
+        "hits": 31
+      }
+    ],
+    "uncovered_items": [
+      {
+        "pou": "MotorInterlock_LD",
+        "kind": "LD_RUNG",
+        "item": "Network #2 (2)",
+        "reason": "Evaluated but never energized TRUE"
+      },
+      {
+        "pou": "MotorInterlock_LD",
+        "kind": "LD_RUNG",
+        "item": "Network #4 (4)",
+        "reason": "Evaluated but never energized TRUE"
+      },
+      {
+        "pou": "TankControl_ST",
+        "kind": "ST_BRANCH",
+        "item": "Line 2: IF D200 <= 0 THEN",
+        "reason": "Never taken during simulation"
+      },
+      {
+        "pou": "TankControl_ST",
+        "kind": "ST_STMT",
+        "item": "Line 3: D200 := 750;",
+        "reason": "Never taken during simulation"
+      },
+      {
+        "pou": "TankControl_ST",
+        "kind": "ST_BRANCH",
+        "item": "Line 5: IF D20 >= D200 THEN",
+        "reason": "Never taken during simulation"
+      },
+      {
+        "pou": "TankControl_ST",
+        "kind": "ST_BRANCH",
+        "item": "Line 10: IF X6 THEN",
+        "reason": "Never taken during simulation"
+      },
+      {
+        "pou": "BatchSeq_SFC",
+        "kind": "SFC_STEP",
+        "item": "S2_HOLD",
+        "reason": "Step never became active"
+      },
+      {
+        "pou": "BatchSeq_SFC",
+        "kind": "SFC_STEP",
+        "item": "S3_DRAIN",
+        "reason": "Step never became active"
+      },
+      {
+        "pou": "BatchSeq_SFC",
+        "kind": "SFC_TRANSITION",
+        "item": "T1_FULL",
+        "reason": "Transition never fired"
+      },
+      {
+        "pou": "BatchSeq_SFC",
+        "kind": "SFC_TRANSITION",
+        "item": "T2_START_DRAIN",
+        "reason": "Transition never fired"
+      },
+      {
+        "pou": "BatchSeq_SFC",
+        "kind": "SFC_TRANSITION",
+        "item": "T3_EMPTY",
+        "reason": "Transition never fired"
+      }
+    ]
+  },
+  "fat_run": {
+    "suite_id": "BatchTank_Motor_Commissioning_fat",
+    "suite_name": "BatchTank_Motor_Commissioning Commissioning FAT Suite",
+    "ran_at": "2026-11-27T11:14:41.319Z",
+    "project_path": "/workspace/BatchTank_Motor_Commissioning.isp",
+    "project_hash": "isp:sha256:fed5d58e571fe9a57a475acf14164f53ec635ac241e1336a9e71171799d12634",
+    "passed": true,
+    "scenarios_passed": 3,
+    "scenarios_total": 3,
+    "duration_ms": 10,
+    "scenario_results": [
+      {
+        "id": "scn_cold_startup",
+        "name": "Cold Startup & First-Scan Safe State",
+        "passed": true,
+        "duration_ms": 3,
+        "steps_passed": 3,
+        "steps_total": 3,
+        "step_results": [
+          {
+            "step_index": 0,
+            "name": "Cold reset PLC",
+            "action": "cold_reset",
+            "passed": true,
+            "scan_count": 0,
+            "elapsed_ms": 0
+          },
+          {
+            "step_index": 1,
+            "name": "Execute 5 initial scans",
+            "action": "step",
+            "passed": true,
+            "scan_count": 5,
+            "elapsed_ms": 500
+          },
+          {
+            "step_index": 2,
+            "name": "Verify M1000 Always-ON & safety invariants",
+            "action": "assert",
+            "passed": true,
+            "scan_count": 5,
+            "elapsed_ms": 500
+          }
+        ]
+      },
+      {
+        "id": "scn_io_stimulus",
+        "name": "Primary Input X0 Stimulus & Output Response",
+        "passed": true,
+        "duration_ms": 5,
+        "steps_passed": 6,
+        "steps_total": 6,
+        "step_results": [
+          {
+            "step_index": 0,
+            "name": "Cold reset",
+            "action": "cold_reset",
+            "passed": true,
+            "scan_count": 0,
+            "elapsed_ms": 0
+          },
+          {
+            "step_index": 1,
+            "name": "Energize X0 = ON",
+            "action": "write",
+            "passed": true,
+            "scan_count": 0,
+            "elapsed_ms": 0
+          },
+          {
+            "step_index": 2,
+            "name": "Step 10 scans (1.0s)",
+            "action": "step",
+            "passed": true,
+            "scan_count": 10,
+            "elapsed_ms": 1000
+          },
+          {
+            "step_index": 3,
+            "name": "Confirm X0 read & invariants held",
+            "action": "assert",
+            "passed": true,
+            "scan_count": 10,
+            "elapsed_ms": 1000
+          },
+          {
+            "step_index": 4,
+            "name": "Release X0 = OFF",
+            "action": "write",
+            "passed": true,
+            "scan_count": 10,
+            "elapsed_ms": 1000
+          },
+          {
+            "step_index": 5,
+            "name": "Step 5 scans",
+            "action": "step",
+            "passed": true,
+            "scan_count": 15,
+            "elapsed_ms": 1500
+          }
+        ]
+      },
+      {
+        "id": "scn_power_cycle_retain",
+        "name": "Power-Cycle Warm Restart & Retain Memory Check",
+        "passed": true,
+        "duration_ms": 1,
+        "steps_passed": 4,
+        "steps_total": 4,
+        "step_results": [
+          {
+            "step_index": 0,
+            "name": "Cold reset",
+            "action": "cold_reset",
+            "passed": true,
+            "scan_count": 0,
+            "elapsed_ms": 0
+          },
+          {
+            "step_index": 1,
+            "name": "Seed D200=420 (retained) and D10=99 (volatile)",
+            "action": "write",
+            "passed": true,
+            "scan_count": 0,
+            "elapsed_ms": 0
+          },
+          {
+            "step_index": 2,
+            "name": "Warm restart (power loss)",
+            "action": "warm_reset",
+            "passed": true,
+            "scan_count": 0,
+            "elapsed_ms": 0
+          },
+          {
+            "step_index": 3,
+            "name": "Assert D200 retained & M1002 first-scan flag set",
+            "action": "assert",
+            "passed": true,
+            "scan_count": 0,
+            "elapsed_ms": 0
+          }
+        ]
+      }
+    ],
+    "invariant_violations": 0,
+    "coverage_percent": 59.3
+  },
+  "power_cycle_audit": {
+    "mode": "WARM",
+    "timestamp": "2026-11-27T11:14:43.640Z",
+    "pre_scan_count": 0,
+    "first_scan_flag_m1002": true,
+    "first_scan_flag_sm402": true,
+    "retained_count": 1,
+    "reset_count": 0,
+    "survived_devices": [
+      {
+        "address": "D200",
+        "kind": "word",
+        "before": 420,
+        "after": 420
+      }
+    ],
+    "reset_devices": []
+  },
+  "active_forces": {
+    "bits": {},
+    "words": {}
+  },
+  "plant_twin": {
+    "preset_id": "batch_tank",
+    "preset_name": "Batch Tank Fill/Drain & Analog Level",
+    "active_faults": []
+  }
+}

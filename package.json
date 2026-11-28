@@ -10,12 +10,22 @@
   "scripts": {
     "dev": "tsx server.ts",
     "mcp:stdio": "tsx stdio.ts",
-    "build": "tsc",
+    "build:web": "vite build",
+    "build": "tsc && vite build",
     "start": "node dist/server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit"
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "express": "^4.21.2",
+    "lucide-react": "^1.82.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
