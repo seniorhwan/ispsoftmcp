@@ -424,16 +424,48 @@ export async function executeModbusTcpClient(req: ModbusTcpClientRequest): Promi
     const initEntries = readDeviceInitFromSource(source);
     const retainCfg = readRetainConfigFromSource(source);
 
-    const matches: Array<{ device: string; expected: number | boolean; live: number | boolean }> = [];
-    const mismatches: Array<{ device: string; expected: number | boolean; live: number | boolean; comment?: string }> = [];
+    const matches: Array<{ device: string; expected: string | number | boolean; live: number | boolean }> = [];
+    const mismatches: Array<{ device: string; expected: string | number | boolean; live: number | boolean; comment?: string }> = [];
 
     for (const item of initEntries) {
-      const read = await readDeltaDeviceOverTcp(target.host, target.port, unitId, item.device, 1, projModel, timeoutMs);
-      const liveVal = read.values[0];
-      const equal =
-        typeof item.value === 'boolean'
-          ? Boolean(liveVal) === item.value
-          : Number(liveVal) === Number(item.value);
+      const dtUpper = String(item.data_type ?? 'INT').toUpperCase();
+      const is32Bit = dtUpper === 'REAL' || dtUpper === 'DINT' || dtUpper === 'DWORD' || dtUpper === 'UDINT';
+      const read = await readDeltaDeviceOverTcp(target.host, target.port, unitId, item.device, is32Bit ? 2 : 1, projModel, timeoutMs);
+      let liveVal: number | boolean = read.values[0];
+      let equal = false;
+      if (typeof item.value === 'boolean') {
+        equal = Boolean(liveVal) === item.value;
+      } else if (is32Bit && read.values.length >= 2) {
+        const lo = Number(read.values[0]) & 0xffff;
+        const hi = Number(read.values[1]) & 0xffff;
+        const buf = Buffer.alloc(4);
+        buf.writeUInt16LE(lo, 0);
+        buf.writeUInt16LE(hi, 2);
+        const expNum = Number(item.value);
+        if (dtUpper === 'REAL') {
+          const liveFloat = buf.readFloatLE(0);
+          liveVal = liveFloat;
+          equal = Math.abs(liveFloat - expNum) <= 1e-4 * Math.max(1, Math.abs(expNum));
+        } else if (dtUpper === 'DINT') {
+          const liveDint = buf.readInt32LE(0);
+          liveVal = liveDint;
+          equal = liveDint === Math.trunc(expNum);
+        } else {
+          const liveUdint = buf.readUInt32LE(0);
+          liveVal = liveUdint;
+          equal = liveUdint === (Math.trunc(expNum) >>> 0);
+        }
+      } else {
+        const expNum = Number(item.value);
+        const liveNum = Number(liveVal);
+        const expU16 = Math.trunc(expNum) & 0xffff;
+        const expRoundU16 = Math.round(expNum) & 0xffff;
+        const liveU16 = Math.trunc(liveNum) & 0xffff;
+        equal =
+          liveNum === expNum ||
+          liveU16 === expU16 ||
+          (!Number.isInteger(expNum) && liveU16 === expRoundU16);
+      }
       if (equal) {
         matches.push({ device: item.device, expected: item.value, live: liveVal });
       } else {

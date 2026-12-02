@@ -83,7 +83,7 @@ export function extractProjectTagInventory(projectPath: string): {
   project_content_hash: string;
   tags: ExportedTagEntry[];
   retain_zones: Array<{ area: string; start: number; end: number }>;
-  device_init: Array<{ device: string; data_type: string; value: number | boolean; comment?: string }>;
+  device_init: Array<{ device: string; data_type: string; value: string | number | boolean; comment?: string }>;
 } {
   const normPath = normalizeVirtualPath(projectPath);
   const raw = readFileBuffer(normPath);
@@ -154,13 +154,12 @@ export function extractProjectTagInventory(projectPath: string): {
   };
 
   for (const gv of bundle.global_vars ?? []) {
-    const rec = gv as Record<string, unknown>;
-    const addr = typeof rec.address === 'string' ? rec.address.trim() : '';
+    const addr = typeof gv.address === 'string' ? gv.address.trim() : '';
     if (!addr) continue;
-    const name = String(rec.identifier ?? rec.name ?? addr);
-    const dt = String(rec.type ?? (/^[XYMS]/i.test(addr) ? 'BOOL' : 'INT'));
-    const cmt = String(rec.comment ?? comments[addr.toUpperCase()] ?? name);
-    upsertTag(name, addr, dt, cmt, rec.initial_value);
+    const name = String(gv.identifier ?? addr);
+    const dt = String(gv.type ?? (/^[XYMS]/i.test(addr) ? 'BOOL' : 'INT'));
+    const cmt = String(gv.comment ?? comments[addr.toUpperCase()] ?? name);
+    upsertTag(name, addr, dt, cmt, gv.initial_value);
   }
 
   // Include commented devices that aren't already in global_vars

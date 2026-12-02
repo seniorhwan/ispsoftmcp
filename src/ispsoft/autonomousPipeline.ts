@@ -109,7 +109,7 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
           source: 'mcp',
         });
       } else if ((input.actuator_loops?.length ?? 0) > 0 || (input.analog_loops?.length ?? 0) > 0) {
-        manageSimPlantTwin(sid, { action: 'toggle', enabled: true, source: 'mcp' });
+        manageSimPlantTwin(sid, { action: 'set_enabled', enabled: true, source: 'mcp' });
         for (const a of input.actuator_loops ?? []) {
           manageSimPlantTwin(sid, { action: 'upsert_actuator', actuator: a, source: 'mcp' });
         }

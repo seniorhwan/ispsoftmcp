@@ -745,6 +745,20 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
   const suggestedActuatorLoops: ActuatorFeedbackLoop[] = [];
   const suggestedAnalogLoops: AnalogProcessLoop[] = [];
 
+  // Pre-compute tags governed by Cause & Effect or auto E-Stop overrides so equipment FBs write
+  // to an internal request relay/register and Safety_CE_Interlocks_ST owns the single physical coil (zero double-coil!).
+  const estopPointsEarly = allocator.ledger.filter(
+    (s) => ioRoles.get(s.tag) === 'estop' || /estop|e_stop|emergency/i.test(s.tag),
+  );
+  const actuatorDoPointsEarly = allocator.ledger.filter(
+    (s) => s.direction === 'DO' && ioRoles.get(s.tag) !== 'alarm_beacon' && !/alarm|beacon|horn|lamp/i.test(s.tag),
+  );
+  const ceTargetedTags = new Set<string>((spec.cause_effect_matrix ?? []).map((r) => r.effect_tag));
+  if (estopPointsEarly.length > 0 && (spec.cause_effect_matrix ?? []).length === 0) {
+    for (const act of actuatorDoPointsEarly) ceTargetedTags.add(act.tag);
+  }
+  const arbitratedRequestAddr = new Map<string, string>();
+
   for (const eq of spec.equipment ?? []) {
     const fbDef = getStandardFb(eq.fb_type);
     if (!fbDef) {
@@ -766,6 +780,26 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
       if (typeof bound === 'string') {
         const existing = allocator.getByTag(bound);
         if (existing) {
+          if (p.direction === 'VAR_OUTPUT' && ceTargetedTags.has(existing.tag)) {
+            let reqAddr = arbitratedRequestAddr.get(existing.tag);
+            if (!reqAddr) {
+              const reqSym = allocator.allocate({
+                tag: `${existing.tag}_REQ`,
+                area: existing.data_type === 'BOOL' ? 'M' : 'D',
+                data_type: existing.data_type,
+                direction: 'INTERNAL',
+                retained: false,
+                initial_value: existing.data_type === 'BOOL' ? false : 0,
+                comment: `Pre-interlock request for ${existing.tag} (${existing.address})`,
+              });
+              reqAddr = reqSym.address;
+              arbitratedRequestAddr.set(existing.tag, reqAddr);
+            }
+            paramMap.set(p.name, reqAddr);
+            // Keep physical address in paramRecord so Plant Twin loops map physical Y -> X feedback
+            paramRecord[p.name] = existing.address;
+            continue;
+          }
           paramMap.set(p.name, existing.address);
           paramRecord[p.name] = existing.address;
           continue;
@@ -901,6 +935,7 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
       throw new FileTransformError(`Cause & Effect rule "${rule.id}" references unknown effect_tag "${rule.effect_tag}"`);
     }
     const causeExpr = resolveExpressionTags(rule.cause, tagToAddr);
+    const reqAddr = arbitratedRequestAddr.get(targetSym.tag);
     let tripLatchAddr: string | undefined;
 
     if (rule.action === 'latch_trip') {
@@ -925,21 +960,35 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
       ceStLines.push('END_IF;');
       ceStLines.push(`IF ${latchSym.address} THEN`);
       ceStLines.push(`  ${targetSym.address} := ${targetSym.data_type === 'BOOL' ? 'FALSE' : String(rule.safe_value ?? 0)};`);
+      if (reqAddr) {
+        ceStLines.push('ELSE');
+        ceStLines.push(`  ${targetSym.address} := ${reqAddr};`);
+      }
       ceStLines.push('END_IF;');
     } else if (rule.action === 'force_off') {
       ceStLines.push(`(* C&E ${rule.id}: ${rule.description || rule.cause} -> FORCE OFF ${targetSym.tag} *)`);
       ceStLines.push(`IF ${causeExpr} THEN`);
       ceStLines.push(`  ${targetSym.address} := FALSE;`);
+      if (reqAddr) {
+        ceStLines.push('ELSE');
+        ceStLines.push(`  ${targetSym.address} := ${reqAddr};`);
+      }
       ceStLines.push('END_IF;');
     } else if (rule.action === 'force_on') {
       ceStLines.push(`(* C&E ${rule.id}: ${rule.description || rule.cause} -> FORCE ON ${targetSym.tag} *)`);
       ceStLines.push(`IF ${causeExpr} THEN`);
       ceStLines.push(`  ${targetSym.address} := TRUE;`);
+      ceStLines.push('ELSE');
+      ceStLines.push(`  ${targetSym.address} := ${reqAddr ?? 'FALSE'};`);
       ceStLines.push('END_IF;');
     } else if (rule.action === 'set_safe_value') {
       ceStLines.push(`(* C&E ${rule.id}: ${rule.description || rule.cause} -> SAFE VALUE ${targetSym.tag} *)`);
       ceStLines.push(`IF ${causeExpr} THEN`);
       ceStLines.push(`  ${targetSym.address} := ${Math.round(rule.safe_value ?? 0)};`);
+      if (reqAddr) {
+        ceStLines.push('ELSE');
+        ceStLines.push(`  ${targetSym.address} := ${reqAddr};`);
+      }
       ceStLines.push('END_IF;');
     }
 
@@ -985,18 +1034,21 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
   }
 
   // Ensure every E-Stop DI forces all DO actuators off if not already covered
-  const estopPoints = allocator.ledger.filter(
-    (s) => ioRoles.get(s.tag) === 'estop' || /estop|e_stop|emergency/i.test(s.tag),
-  );
-  const actuatorDoPoints = allocator.ledger.filter(
-    (s) => s.direction === 'DO' && ioRoles.get(s.tag) !== 'alarm_beacon' && !/alarm|beacon|horn|lamp/i.test(s.tag),
-  );
+  const estopPoints = estopPointsEarly;
+  const actuatorDoPoints = actuatorDoPointsEarly;
   if (estopPoints.length > 0 && actuatorDoPoints.length > 0 && (spec.cause_effect_matrix ?? []).length === 0) {
-    for (const estop of estopPoints) {
-      ceStLines.push(`(* Default E-Stop Fail-Safe Override for ${estop.tag} (${estop.address}) *)`);
-      ceStLines.push(`IF ${estop.address} THEN`);
-      for (const act of actuatorDoPoints) {
-        ceStLines.push(`  ${act.address} := FALSE;`);
+    const estopCond = estopPoints.map((e) => e.address).join(' OR ');
+    ceStLines.push(`(* Default E-Stop Fail-Safe Output Arbitration (${estopCond}) *)`);
+    for (const act of actuatorDoPoints) {
+      const reqAddr = arbitratedRequestAddr.get(act.tag);
+      ceStLines.push(`IF ${estopCond} THEN`);
+      ceStLines.push(`  ${act.address} := FALSE;`);
+      if (reqAddr) {
+        ceStLines.push('ELSE');
+        ceStLines.push(`  ${act.address} := ${reqAddr};`);
+      }
+      ceStLines.push('END_IF;');
+      for (const estop of estopPoints) {
         generatedInvariants.push({
           name: `Auto_EStop_${act.tag}_Safe`,
           expression: `!${estop.address} || !${act.address}`,
@@ -1006,7 +1058,6 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
           enabled: true,
         });
       }
-      ceStLines.push('END_IF;');
     }
   }
 
@@ -1086,7 +1137,7 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
 
   const deviceComments: Record<string, string> = {};
   const globalVars: Array<Record<string, unknown>> = [];
-  const deviceInit: Array<{ device: string; data_type: 'INT' | 'UINT' | 'DINT' | 'REAL' | 'BOOL'; value: number | boolean; comment?: string }> = [];
+  const deviceInit: Array<{ device: string; data_type: 'INT' | 'DINT' | 'REAL' | 'BOOL'; value: number | boolean; comment?: string }> = [];
 
   for (const sym of allocator.ledger) {
     deviceComments[sym.address] = sym.comment;
@@ -1143,9 +1194,9 @@ export function compileMachineSpecToProject(spec: MachineSpecInput): CompiledSpe
   // Build starter FAT suite verifying E-Stop safe-state & baseline scan stability
   const fatSuite: FatSuiteDocument = {
     schema_version: '1.0.0',
+    id: `fat_${projectName.toLowerCase()}`,
     name: `${projectName} Auto-Generated FAT Suite`,
     description: 'Generated automatically from machine specification and Cause & Effect matrix',
-    created_at: new Date().toISOString(),
     project_path: outPath,
     scenarios: [
       {

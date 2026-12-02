@@ -1,0 +1,140 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-02T01:14:53.911Z",
+  "project_path": "/workspace/PumpSkid_E2E.isp",
+  "project_content_hash": "isp:sha256:524183a8523199248b5396265057ce2315ebe5883f32b22507f8073a0f54ceb3",
+  "model": "ES2",
+  "retain_zones": [
+    {
+      "area": "D",
+      "start": 200,
+      "end": 499
+    },
+    {
+      "area": "M",
+      "start": 500,
+      "end": 599
+    }
+  ],
+  "device_init": [
+    {
+      "device": "D200",
+      "data_type": "REAL",
+      "value": 15,
+      "comment": "32-bit REAL gain"
+    },
+    {
+      "device": "D202",
+      "data_type": "INT",
+      "value": 750,
+      "comment": "Batch Setpoint Retain"
+    },
+    {
+      "device": "M0",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "PUMP1.Auto_Cmd"
+    },
+    {
+      "device": "M1",
+      "data_type": "BOOL",
+      "value": true,
+      "comment": "PUMP1.Interlock_OK"
+    },
+    {
+      "device": "M2",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "Pre-interlock request for PUMP_CMD (Y0)"
+    },
+    {
+      "device": "M3",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "PUMP1.Fault"
+    },
+    {
+      "device": "D1",
+      "data_type": "INT",
+      "value": 0,
+      "comment": "PUMP1.Fault_Code"
+    },
+    {
+      "device": "D203",
+      "data_type": "INT",
+      "value": 0,
+      "comment": "PUMP1.Run_Count"
+    },
+    {
+      "device": "D2",
+      "data_type": "INT",
+      "value": 0,
+      "comment": "PUMP1.FB_Timer"
+    },
+    {
+      "device": "M4",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "PUMP1.Man_Latch"
+    },
+    {
+      "device": "D3",
+      "data_type": "INT",
+      "value": 0,
+      "comment": "LT101.Eng_Out"
+    },
+    {
+      "device": "M5",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "LT101.Sensor_Fault"
+    },
+    {
+      "device": "M6",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "LT101.Alarm_HH"
+    },
+    {
+      "device": "M7",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "LT101.Alarm_H"
+    },
+    {
+      "device": "M8",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "LT101.Alarm_L"
+    },
+    {
+      "device": "M9",
+      "data_type": "BOOL",
+      "value": false,
+      "comment": "LT101.Alarm_LL"
+    }
+  ],
+  "retained_tags": [
+    {
+      "tag_name": "FLOW_KP_REAL",
+      "device": "D200",
+      "data_type": "REAL",
+      "initial_value": "15 [@D200@]",
+      "modbus_pdu_hex": "0x10C8"
+    },
+    {
+      "tag_name": "BATCH_SP",
+      "device": "D202",
+      "data_type": "INT",
+      "initial_value": "750 [@D202@]",
+      "modbus_pdu_hex": "0x10CA"
+    },
+    {
+      "tag_name": "PUMP1_Run_Count",
+      "device": "D203",
+      "data_type": "INT",
+      "initial_value": "0 [@D203@]",
+      "modbus_pdu_hex": "0x10CB"
+    }
+  ]
+}

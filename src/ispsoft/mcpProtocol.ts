@@ -970,6 +970,8 @@ const READ_ONLY_PREFIXES = [
   'ispsoft_standard_fb_library',
   'ispsoft_formal_static_proof',
   'ispsoft_adversarial_fault_fuzzer',
+  'ispsoft_discover_tools',
+  'ispsoft_read_artifact',
 ];
 
 const DESTRUCTIVE_NAMES = new Set([
@@ -1100,6 +1102,13 @@ export class McpTelemetryTracker {
   private totalErrors = 0;
   private totalValidationErrors = 0;
   private totalIdempotentReplays = 0;
+  private totalSchemaLists = 0;
+  private totalSchemaTokensServed = 0;
+  private totalSchemaTokensBaseline = 0;
+  private totalResponseRawTokens = 0;
+  private totalResponseEmittedTokens = 0;
+  private totalArtifactSpillovers = 0;
+  private totalRoundtripsAvoided = 0;
   private readonly perTool = new Map<string, ToolTelemetryBucket>();
   private readonly auditLog: AuditEvent[] = [];
 
@@ -1110,6 +1119,22 @@ export class McpTelemetryTracker {
   recordValidationError(): void {
     this.totalValidationErrors += 1;
     this.totalErrors += 1;
+  }
+
+  recordSchemaServed(servedTokens: number, baselineFullTokens: number): void {
+    this.totalSchemaLists += 1;
+    this.totalSchemaTokensServed += Math.max(0, servedTokens);
+    this.totalSchemaTokensBaseline += Math.max(servedTokens, baselineFullTokens);
+  }
+
+  recordResponseTokens(rawTokens: number, emittedTokens: number, spilled: boolean): void {
+    this.totalResponseRawTokens += Math.max(0, rawTokens);
+    this.totalResponseEmittedTokens += Math.max(0, emittedTokens);
+    if (spilled) this.totalArtifactSpillovers += 1;
+  }
+
+  recordRoundtripsAvoided(count: number): void {
+    if (count > 0) this.totalRoundtripsAvoided += Math.floor(count);
   }
 
   recordToolCall(event: AuditEvent): void {
@@ -1169,6 +1194,25 @@ export class McpTelemetryTracker {
         heap_used_mb: Math.round((mem.heapUsed / (1024 * 1024)) * 100) / 100,
         rss_mb: Math.round((mem.rss / (1024 * 1024)) * 100) / 100,
       },
+      token_economics: {
+        schema_lists_served: this.totalSchemaLists,
+        schema_tokens_served: this.totalSchemaTokensServed,
+        schema_tokens_baseline: this.totalSchemaTokensBaseline,
+        schema_tokens_saved: Math.max(0, this.totalSchemaTokensBaseline - this.totalSchemaTokensServed),
+        schema_savings_pct:
+          this.totalSchemaTokensBaseline > 0
+            ? Math.round(((this.totalSchemaTokensBaseline - this.totalSchemaTokensServed) / this.totalSchemaTokensBaseline) * 10000) / 100
+            : 0,
+        response_raw_tokens_est: this.totalResponseRawTokens,
+        response_emitted_tokens_est: this.totalResponseEmittedTokens,
+        response_tokens_saved: Math.max(0, this.totalResponseRawTokens - this.totalResponseEmittedTokens),
+        response_savings_pct:
+          this.totalResponseRawTokens > 0
+            ? Math.round(((this.totalResponseRawTokens - this.totalResponseEmittedTokens) / this.totalResponseRawTokens) * 10000) / 100
+            : 0,
+        artifact_spillovers: this.totalArtifactSpillovers,
+        roundtrips_avoided: this.totalRoundtripsAvoided,
+      },
       top_tools: toolsSummary.slice(0, 25),
       recent_audit_events: this.auditLog.slice(-25),
       ...(extra ?? {}),
@@ -1198,6 +1242,18 @@ export class McpTelemetryTracker {
       '# HELP ispsoft_mcp_heap_used_bytes Node.js heap used bytes',
       '# TYPE ispsoft_mcp_heap_used_bytes gauge',
       `ispsoft_mcp_heap_used_bytes ${process.memoryUsage().heapUsed}`,
+      '# HELP ispsoft_mcp_schema_tokens_saved_total Estimated schema tokens saved via progressive discovery',
+      '# TYPE ispsoft_mcp_schema_tokens_saved_total counter',
+      `ispsoft_mcp_schema_tokens_saved_total ${Math.max(0, this.totalSchemaTokensBaseline - this.totalSchemaTokensServed)}`,
+      '# HELP ispsoft_mcp_response_tokens_saved_total Estimated response tokens saved via compaction and spillover',
+      '# TYPE ispsoft_mcp_response_tokens_saved_total counter',
+      `ispsoft_mcp_response_tokens_saved_total ${Math.max(0, this.totalResponseRawTokens - this.totalResponseEmittedTokens)}`,
+      '# HELP ispsoft_mcp_artifact_spillovers_total Total oversized responses spilled to workspace artifacts',
+      '# TYPE ispsoft_mcp_artifact_spillovers_total counter',
+      `ispsoft_mcp_artifact_spillovers_total ${this.totalArtifactSpillovers}`,
+      '# HELP ispsoft_mcp_roundtrips_avoided_total Total LLM round-trips avoided via batch and Code Mode',
+      '# TYPE ispsoft_mcp_roundtrips_avoided_total counter',
+      `ispsoft_mcp_roundtrips_avoided_total ${this.totalRoundtripsAvoided}`,
     ];
 
     for (const [k, v] of Object.entries(extraGauges)) {

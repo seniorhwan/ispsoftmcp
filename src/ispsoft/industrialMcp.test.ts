@@ -179,8 +179,8 @@ test('all MCP_TOOLS have consistent schemas, annotations, and bounded validation
   assert.equal(delMissing.success, false);
   assert.equal(delMissing.error_code, 'NOT_FOUND');
 
-  // Strict schema compliance across all 94 AI-agent tools (85 preserved + 9 end-to-end automation tools)
-  assert.equal(annotated.length, 94);
+  // Strict schema compliance across all 99 AI-agent tools (85 base + 9 end-to-end automation + 5 progressive token gateway tools)
+  assert.equal(annotated.length, 99);
   const walkSchema = (node: Record<string, unknown>, loc: string) => {
     assert.ok(!Array.isArray(node.type), `${loc}: type must not be an array`);
     if (node.type === 'array') {
@@ -343,7 +343,7 @@ test('stdio.ts handles NDJSON + multi-header Content-Length framing and clean si
     const batch1 = await waitForLines(4);
     assert.equal(batch1[0].id, 1);
     const listedTools = ((batch1[1].result as Record<string, unknown>).tools as Array<Record<string, unknown>>);
-    assert.equal(listedTools.length, 85);
+    assert.equal(listedTools.length, 5);
 
     const simStartOut = JSON.parse(
       String((((batch1[3].result as Record<string, unknown>).content as Array<Record<string, unknown>>)[0]).text),

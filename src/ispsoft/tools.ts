@@ -195,6 +195,28 @@ import {
   AutonomousVerifyInput,
   runAutonomousVerifyLoop,
 } from './autonomousPipeline.js';
+import {
+  compactPayload,
+  compressDescription,
+  compressSchema,
+  estimateTokens,
+  paginatePayload,
+  projectFields,
+  readArtifactSlice,
+  resolveSoftMaxResponseTokens,
+  spillPayloadIfOversized,
+} from './tokenOptimizer.js';
+import {
+  ALL_TOOLSET_DOMAINS,
+  BatchStepSpec,
+  GATEWAY_TOOL_NAMES,
+  ToolMode,
+  ToolsetDomain,
+  classifyToolDomain,
+  discoverTools,
+  executeCodeMode,
+  runBatchPipeline,
+} from './toolGateway.js';
 
 export interface McpToolDef {
   name: string;
@@ -5237,6 +5259,208 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
 
+  // =========================================================================
+  // 9. Ultra-Low-Token Progressive Gateway, Batch Pipeline & Code Mode (5 Tools)
+  // =========================================================================
+  {
+    name: 'ispsoft_discover_tools',
+    description: 'Search 94 Delta PLC tools by keyword/domain. Pass hydrate:[names] to load full schemas on demand.',
+    category: 'Token Gateway',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        domain: { type: 'string', enum: [...ALL_TOOLSET_DOMAINS] },
+        read_only: { type: 'boolean' },
+        hydrate: { type: 'array', items: { type: 'string' }, maxItems: 10 },
+        limit: { type: 'integer', minimum: 1, maximum: 30, default: 12 },
+        cursor: { type: 'string' },
+      },
+    },
+    handler: (args) =>
+      discoverTools(getAnnotatedTools(), {
+        query: typeof args.query === 'string' ? args.query : undefined,
+        domain: typeof args.domain === 'string' ? args.domain : undefined,
+        read_only: typeof args.read_only === 'boolean' ? args.read_only : undefined,
+        hydrate: Array.isArray(args.hydrate) ? args.hydrate.map(String) : undefined,
+        limit: typeof args.limit === 'number' ? args.limit : undefined,
+        cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+      }),
+  },
+  {
+    name: 'ispsoft_invoke',
+    description: 'Invoke any of the 94 ISPSoft PLC tools with optional field projection, pagination, compaction, and token cap.',
+    category: 'Token Gateway',
+    inputSchema: {
+      type: 'object',
+      required: ['tool'],
+      properties: {
+        tool: { type: 'string' },
+        args: { type: 'object', additionalProperties: { description: 'Tool argument value' } },
+        fields: { type: 'array', items: { type: 'string' } },
+        compact: { type: 'boolean', default: true },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        cursor: { type: 'string' },
+        array_field: { type: 'string' },
+        max_tokens: { type: 'integer', minimum: 200, maximum: 25000 },
+      },
+    },
+    handler: () => ({ success: false, error: 'ispsoft_invoke requires async execution' }),
+    asyncHandler: async (args) => {
+      const targetTool = String(args.tool ?? '').trim();
+      if (!targetTool || targetTool === 'ispsoft_invoke') {
+        return { success: false, error_code: 'VALIDATION_ERROR', error: 'Specify a valid non-recursive target tool name.' };
+      }
+      const toolArgs =
+        args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+          ? (args.args as Record<string, unknown>)
+          : {};
+      let result = await executeMcpToolAsync(targetTool, toolArgs);
+      if (args.compact !== false) {
+        result = compactPayload(result) as Record<string, unknown>;
+      }
+      if (typeof args.limit === 'number' || typeof args.cursor === 'string' || typeof args.array_field === 'string') {
+        result = paginatePayload(result, {
+          arrayField: typeof args.array_field === 'string' ? args.array_field : undefined,
+          cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+        });
+      }
+      if (Array.isArray(args.fields) && args.fields.length > 0) {
+        result = projectFields(result, args.fields.map(String));
+      }
+      if (typeof args.max_tokens === 'number') {
+        const cap = resolveSoftMaxResponseTokens(args.max_tokens);
+        const spilled = spillPayloadIfOversized(result, { maxTokens: cap, toolName: targetTool });
+        return spilled.payload;
+      }
+      return result;
+    },
+  },
+  {
+    name: 'ispsoft_run_batch',
+    description: 'Chain up to 25 PLC tool calls in one turn with $step[i].path refs, when guards, and final projection.',
+    category: 'Token Gateway',
+    inputSchema: {
+      type: 'object',
+      required: ['steps'],
+      properties: {
+        steps: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 25,
+          items: {
+            type: 'object',
+            required: ['tool'],
+            properties: {
+              id: { type: 'string' },
+              tool: { type: 'string' },
+              args: { type: 'object', additionalProperties: { description: 'Step argument value' } },
+              when: {
+                type: 'object',
+                required: ['ref'],
+                properties: {
+                  ref: { type: 'string' },
+                  exists: { type: 'boolean' },
+                  equals: { description: 'Expected scalar match value' },
+                  not_equals: { description: 'Excluded scalar value' },
+                },
+              },
+              continue_on_error: { type: 'boolean' },
+              fields: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+        stop_on_error: { type: 'boolean', default: true },
+        return_mode: { type: 'string', enum: ['summary', 'last', 'all'], default: 'summary' },
+        final_fields: { type: 'array', items: { type: 'string' } },
+      },
+    },
+    handler: () => ({ success: false, error: 'ispsoft_run_batch requires async execution' }),
+    asyncHandler: async (args) => {
+      const { result, executedSteps } = await runBatchPipeline(
+        {
+          steps: (Array.isArray(args.steps) ? args.steps : []) as BatchStepSpec[],
+          stop_on_error: typeof args.stop_on_error === 'boolean' ? args.stop_on_error : true,
+          return_mode:
+            args.return_mode === 'last' || args.return_mode === 'all' || args.return_mode === 'summary'
+              ? args.return_mode
+              : 'summary',
+          final_fields: Array.isArray(args.final_fields) ? args.final_fields.map(String) : undefined,
+        },
+        executeMcpToolAsync,
+        isToolResultError,
+      );
+      if (executedSteps > 1) {
+        mcpTelemetry.recordRoundtripsAvoided(executedSteps - 1);
+      }
+      return result;
+    },
+  },
+  {
+    name: 'ispsoft_execute_code',
+    description: 'Run JS in isolated QuickJS-WASM sandbox (zero Node access) with await plc.call(tool,args) and plc.search(q).',
+    category: 'Token Gateway',
+    inputSchema: {
+      type: 'object',
+      required: ['code'],
+      properties: {
+        code: { type: 'string' },
+        timeout_ms: { type: 'integer', minimum: 250, maximum: 15000, default: 5000 },
+        max_tool_calls: { type: 'integer', minimum: 1, maximum: 40, default: 25 },
+        fields: { type: 'array', items: { type: 'string' } },
+      },
+    },
+    handler: () => ({ success: false, error: 'ispsoft_execute_code requires async execution' }),
+    asyncHandler: async (args) => {
+      const { result, toolCallsMade } = await executeCodeMode(
+        {
+          code: String(args.code ?? ''),
+          timeout_ms: typeof args.timeout_ms === 'number' ? args.timeout_ms : undefined,
+          max_tool_calls: typeof args.max_tool_calls === 'number' ? args.max_tool_calls : undefined,
+          fields: Array.isArray(args.fields) ? args.fields.map(String) : undefined,
+        },
+        executeMcpToolAsync,
+        (q, dom) => discoverTools(getAnnotatedTools(), { query: q, domain: dom }),
+      );
+      if (toolCallsMade > 1) {
+        mcpTelemetry.recordRoundtripsAvoided(toolCallsMade - 1);
+      }
+      return result;
+    },
+  },
+  {
+    name: 'ispsoft_read_artifact',
+    description: 'Read or paginate a spilled-over response artifact by artifact_id with optional json_path, search, and fields.',
+    category: 'Token Gateway',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['read', 'list'], default: 'read' },
+        artifact_id: { type: 'string' },
+        json_path: { type: 'string' },
+        offset: { type: 'integer', minimum: 0, default: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 20 },
+        search: { type: 'string' },
+        fields: { type: 'array', items: { type: 'string' } },
+      },
+    },
+    handler: (args) => {
+      try {
+        return readArtifactSlice({
+          action: args.action === 'list' ? 'list' : 'read',
+          artifact_id: typeof args.artifact_id === 'string' ? args.artifact_id : undefined,
+          json_path: typeof args.json_path === 'string' ? args.json_path : undefined,
+          offset: typeof args.offset === 'number' ? args.offset : undefined,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+          search: typeof args.search === 'string' ? args.search : undefined,
+          fields: Array.isArray(args.fields) ? args.fields.map(String) : undefined,
+        });
+      } catch (e) {
+        return { success: false, error_code: 'VALIDATION_ERROR', error: errMsg(e) };
+      }
+    },
+  },
 ];
 
 const LEGACY_HW_STUB_TOOLS = new Set([
@@ -5318,6 +5542,75 @@ export function getAnnotatedTools() {
     }));
   }
   return cachedAnnotatedTools;
+}
+
+let cachedFullBaselineTokens: number | null = null;
+
+export function getFullCatalogBaselineTokens(): number {
+  if (cachedFullBaselineTokens === null) {
+    const all = getAnnotatedTools().map(({ name, description, inputSchema, annotations }) => ({
+      name,
+      description,
+      inputSchema,
+      annotations,
+    }));
+    cachedFullBaselineTokens = estimateTokens({ tools: all });
+  }
+  return cachedFullBaselineTokens;
+}
+
+export function resolveToolMode(override?: string): ToolMode {
+  const raw = (override || process.env.ISPSOFT_MCP_TOOL_MODE || 'gateway').trim().toLowerCase();
+  if (raw === 'full' || raw === 'profile' || raw === 'gateway') return raw;
+  return 'gateway';
+}
+
+export function resolveToolsetDomains(override?: string | string[]): ToolsetDomain[] {
+  const rawList = Array.isArray(override)
+    ? override
+    : typeof override === 'string' && override.trim()
+      ? override.split(',')
+      : typeof process.env.ISPSOFT_MCP_TOOLSETS === 'string' && process.env.ISPSOFT_MCP_TOOLSETS.trim()
+        ? process.env.ISPSOFT_MCP_TOOLSETS.split(',')
+        : ['core', 'verification'];
+  const validSet = new Set<string>(ALL_TOOLSET_DOMAINS);
+  const resolved = rawList
+    .map((s) => s.trim().toLowerCase())
+    .filter((s): s is ToolsetDomain => validSet.has(s));
+  return resolved.length > 0 ? [...new Set(resolved)] : ['core', 'verification'];
+}
+
+export function getToolsForMode(modeOverride?: string, toolsetsOverride?: string | string[]) {
+  const mode = resolveToolMode(modeOverride);
+  const all = getAnnotatedTools();
+  if (mode === 'gateway') {
+    return all
+      .filter((t) => GATEWAY_TOOL_NAMES.has(t.name))
+      .map(({ name, description, inputSchema, annotations }) => ({
+        name,
+        description,
+        inputSchema,
+        annotations,
+      }));
+  }
+  if (mode === 'profile') {
+    const domains = new Set(resolveToolsetDomains(toolsetsOverride));
+    return all
+      .filter((t) => GATEWAY_TOOL_NAMES.has(t.name) || domains.has(classifyToolDomain(t)))
+      .map(({ name, description, inputSchema, annotations }) => ({
+        name,
+        description: GATEWAY_TOOL_NAMES.has(name) ? description : compressDescription(description, 100),
+        inputSchema: GATEWAY_TOOL_NAMES.has(name) ? inputSchema : compressSchema(inputSchema),
+        annotations,
+      }));
+  }
+  // mode === 'full': all 99 tools with compressed schemas to save ~30% even in full mode
+  return all.map(({ name, description, inputSchema, annotations }) => ({
+    name,
+    description: GATEWAY_TOOL_NAMES.has(name) ? description : compressDescription(description, 110),
+    inputSchema: GATEWAY_TOOL_NAMES.has(name) ? inputSchema : compressSchema(inputSchema),
+    annotations,
+  }));
 }
 
 export function getToolDef(name: string): McpToolDef | undefined {

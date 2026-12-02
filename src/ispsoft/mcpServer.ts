@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { executeMcpTool, executeMcpToolAsync, getAnnotatedTools, getToolDef, isToolResultError } from './tools.js';
+import {
+  executeMcpTool,
+  executeMcpToolAsync,
+  getAnnotatedTools,
+  getFullCatalogBaselineTokens,
+  getToolDef,
+  getToolsForMode,
+  isToolResultError,
+  resolveToolMode,
+} from './tools.js';
 import {
   ISPSOFT_ERROR_JSON_SCHEMA,
   buildStandardizedError,
@@ -8,8 +17,86 @@ import {
   mcpIdempotency,
   mcpTelemetry,
 } from './mcpProtocol.js';
+import {
+  compactPayload,
+  estimateTokens,
+  resolveSoftMaxResponseTokens,
+  spillPayloadIfOversized,
+} from './tokenOptimizer.js';
 import { listSimulatorSessions, monitorSimulator } from './simulator.js';
 import { getWorkspaceStorageStats, listAllFiles, seedDefaultWorkspace } from './workspace.js';
+
+export interface RpcContext {
+  requestId: string;
+  idempotencyKeyHeader?: string;
+  mcpSessionId?: string;
+  toolMode?: string;
+  toolsets?: string | string[];
+  compact?: boolean;
+  maxResponseTokens?: number;
+  includeStructuredContent?: boolean;
+}
+
+function shouldIncludeStructuredContent(override?: boolean): boolean {
+  if (typeof override === 'boolean') return override;
+  const env = (process.env.ISPSOFT_MCP_STRUCTURED_CONTENT || '').trim().toLowerCase();
+  return env === 'true' || env === '1';
+}
+
+function finalizeToolCallEnvelope(
+  toolName: string,
+  output: Record<string, unknown>,
+  ctx: RpcContext,
+  durationMs: number,
+  isError: boolean,
+  idempotentReplay: boolean,
+): Record<string, unknown> {
+  const rawTokens = estimateTokens(output);
+  const compactEnabled = ctx.compact !== false;
+  const prepared =
+    compactEnabled && toolName !== 'ispsoft_read_artifact'
+      ? (compactPayload(output, {
+          stripNulls: true,
+          stripEmptyObjects: true,
+          compressErrors: false, // preserve error_detail compatibility when compacting direct calls
+        }) as Record<string, unknown>)
+      : output;
+
+  // Do not recursively spill ispsoft_read_artifact itself
+  const maxTokens = resolveSoftMaxResponseTokens(ctx.maxResponseTokens);
+  const spillover =
+    toolName === 'ispsoft_read_artifact'
+      ? {
+          spilled: false,
+          payload: prepared,
+          rawTokens,
+          emittedTokens: estimateTokens(prepared),
+        }
+      : spillPayloadIfOversized(prepared, { maxTokens, toolName });
+
+  mcpTelemetry.recordResponseTokens(rawTokens, spillover.emittedTokens, spillover.spilled);
+
+  const minifiedText = JSON.stringify(spillover.payload);
+  const includeStructured = shouldIncludeStructuredContent(ctx.includeStructuredContent);
+
+  return {
+    content: [
+      {
+        type: 'text',
+        text: minifiedText,
+      },
+    ],
+    ...(includeStructured ? { structuredContent: spillover.payload } : {}),
+    isError,
+    _meta: {
+      request_id: ctx.requestId,
+      duration_ms: durationMs,
+      idempotent_replay: idempotentReplay,
+      tokens_est: spillover.emittedTokens,
+      ...(spillover.spilled ? { spilled: true, artifact_id: spillover.artifactId, raw_tokens_est: rawTokens } : {}),
+    },
+  };
+}
 
 export const SERVER_NAME = 'ispsoft';
 export const SERVER_VERSION = '1.2.0';
@@ -342,15 +429,15 @@ export function listStaticAndDynamicResources() {
 export function readMcpResource(uri: string): { contents: Array<{ uri: string; mimeType: string; text: string }> } | null {
   if (uri === 'ispsoft://models') {
     const data = executeMcpTool('ispsoft_list_supported_plc_types', {});
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   if (uri === 'ispsoft://workspace/files') {
     const data = { storage: getWorkspaceStorageStats(), files: listAllFiles() };
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   if (uri === 'ispsoft://telemetry') {
     const data = executeMcpTool('ispsoft_server_telemetry', {});
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   if (uri === 'ispsoft://schemas/error') {
     return {
@@ -358,26 +445,26 @@ export function readMcpResource(uri: string): { contents: Array<{ uri: string; m
         {
           uri,
           mimeType: 'application/schema+json',
-          text: JSON.stringify(ISPSOFT_ERROR_JSON_SCHEMA, null, 2),
+          text: JSON.stringify(ISPSOFT_ERROR_JSON_SCHEMA),
         },
       ],
     };
   }
   if (uri === 'ispsoft://reference/instructions') {
     const data = executeMcpTool('ispsoft_lookup_reference', { topic: 'instructions', limit: 200 });
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   if (uri === 'ispsoft://reference/special-devices') {
     const data = executeMcpTool('ispsoft_lookup_reference', { topic: 'special_devices', limit: 200 });
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   if (uri === 'ispsoft://reference/extension-modules') {
     const data = executeMcpTool('ispsoft_lookup_reference', { topic: 'extension_modules', limit: 200 });
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   if (uri === 'ispsoft://library/standard-fbs') {
     const data = executeMcpTool('ispsoft_standard_fb_library', { action: 'list' });
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   const projMatch = /^ispsoft:\/\/projects\/([^/]+)\/(overview|bundle|source|hwconfig|device-usage)$/.exec(uri);
   if (projMatch) {
@@ -403,7 +490,7 @@ export function readMcpResource(uri: string): { contents: Array<{ uri: string; m
       data = executeMcpTool(toolName, { project_path: `/workspace/${fileName}` });
     }
     if (data.success === false) return null;
-    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
   }
   const simMatch = /^ispsoft:\/\/simulator\/([^/]+)\/status$/.exec(uri);
   if (simMatch) {
@@ -415,7 +502,7 @@ export function readMcpResource(uri: string): { contents: Array<{ uri: string; m
     }
     try {
       const snap = monitorSimulator(sid, undefined, true);
-      return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(snap, null, 2) }] };
+      return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(snap) }] };
     } catch {
       return null;
     }
@@ -425,11 +512,11 @@ export function readMcpResource(uri: string): { contents: Array<{ uri: string; m
 
 export function handleSingleRpc(
   msg: RpcMessage,
-  ctx: { requestId: string; idempotencyKeyHeader?: string; mcpSessionId?: string } = {
+  ctx: RpcContext = {
     requestId: crypto.randomUUID(),
   },
 ): { status: number; body: Record<string, unknown> | null; newSessionId?: string } {
-  const safeCtx = ctx && typeof ctx.requestId === 'string' ? ctx : { requestId: crypto.randomUUID() };
+  const safeCtx: RpcContext = ctx && typeof ctx.requestId === 'string' ? ctx : { requestId: crypto.randomUUID() };
   try {
     return handleSingleRpcInner(msg, safeCtx);
   } catch (err) {
@@ -461,7 +548,7 @@ export function handleSingleRpc(
               },
             ],
             context: { rpc_code: -32603 },
-            request_id: ctx.requestId,
+            request_id: safeCtx.requestId,
           }),
         },
       },
@@ -471,7 +558,7 @@ export function handleSingleRpc(
 
 function handleSingleRpcInner(
   msg: RpcMessage,
-  ctx: { requestId: string; idempotencyKeyHeader?: string; mcpSessionId?: string },
+  ctx: RpcContext,
 ): { status: number; body: Record<string, unknown> | null; newSessionId?: string } {
   const id = msg?.id ?? null;
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string' || !msg.method.trim()) {
@@ -609,7 +696,7 @@ function handleSingleRpcInner(
             version: SERVER_VERSION,
           },
           instructions:
-            'Pure headless end-to-end Delta PLC automation MCP server for AI agents (zero UI). Use ispsoft_compile_machine_spec & ispsoft_standard_fb_library to compile specifications with octal/32-bit allocation and Cause & Effect interlocks; run ispsoft_autonomous_verify_loop for single-call static formal proofs + Soft-PLC FAT + adversarial fault fuzzing + retain audit; expose Soft-PLC over TCP via ispsoft_sim_modbus_tcp_server or audit field PLCs read-only via ispsoft_modbus_tcp_client; and emit hash-bound handover bundles via ispsoft_generate_commissioning_pack.',
+            'Ultra-low-token headless Delta PLC MCP server (94 underlying tools via 5 progressive gateway tools). Use ispsoft_discover_tools to search/hydrate schemas on demand, ispsoft_invoke with fields/limit/compact for single calls, ispsoft_run_batch or ispsoft_execute_code (QuickJS-WASM) to chain multi-step compile/simulate/verify loops in one turn, and ispsoft_read_artifact to inspect spilled payloads. Direct tools/call on all 94 underlying tool names also works.',
         },
       },
     };
@@ -622,18 +709,23 @@ function handleSingleRpcInner(
     return { status: 200, body: { jsonrpc: '2.0', id, result: {} } };
   }
   if (msg.method === 'tools/list') {
+    const requestedMode = typeof paramsObj.mode === 'string' ? paramsObj.mode : ctx.toolMode;
+    const requestedToolsets =
+      Array.isArray(paramsObj.toolsets) || typeof paramsObj.toolsets === 'string'
+        ? (paramsObj.toolsets as string | string[])
+        : ctx.toolsets;
+    const activeMode = resolveToolMode(requestedMode);
+    const tools = getToolsForMode(activeMode, requestedToolsets);
+    const servedTokens = estimateTokens({ tools });
+    const baselineTokens = getFullCatalogBaselineTokens();
+    mcpTelemetry.recordSchemaServed(servedTokens, baselineTokens);
     return {
       status: 200,
       body: {
         jsonrpc: '2.0',
         id,
         result: {
-          tools: getAnnotatedTools().map(({ name, description, inputSchema, annotations }) => ({
-            name,
-            description,
-            inputSchema,
-            annotations,
-          })),
+          tools,
         },
       },
     };
@@ -941,21 +1033,7 @@ function handleSingleRpcInner(
       body: {
         jsonrpc: '2.0',
         id,
-        result: {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify(output, null, 2),
-            },
-          ],
-          structuredContent: output,
-          isError,
-          _meta: {
-            request_id: ctx.requestId,
-            duration_ms: durationMs,
-            idempotent_replay: idempotentReplay,
-          },
-        },
+        result: finalizeToolCallEnvelope(toolName, output, ctx, durationMs, isError, idempotentReplay),
       },
     };
   }
@@ -993,11 +1071,11 @@ function handleSingleRpcInner(
 
 export async function handleSingleRpcAsync(
   msg: RpcMessage,
-  ctx: { requestId: string; idempotencyKeyHeader?: string; mcpSessionId?: string } = {
+  ctx: RpcContext = {
     requestId: crypto.randomUUID(),
   },
 ): Promise<{ status: number; body: Record<string, unknown> | null; newSessionId?: string }> {
-  const safeCtx = ctx && typeof ctx.requestId === 'string' ? ctx : { requestId: crypto.randomUUID() };
+  const safeCtx: RpcContext = ctx && typeof ctx.requestId === 'string' ? ctx : { requestId: crypto.randomUUID() };
   if (
     msg &&
     typeof msg === 'object' &&
@@ -1079,16 +1157,7 @@ export async function handleSingleRpcAsync(
         body: {
           jsonrpc: '2.0',
           id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(output, null, 2) }],
-            structuredContent: output,
-            isError,
-            _meta: {
-              request_id: safeCtx.requestId,
-              duration_ms: durationMs,
-              idempotent_replay: idempotentReplay,
-            },
-          },
+          result: finalizeToolCallEnvelope(toolName, output, safeCtx, durationMs, isError, idempotentReplay),
         },
       };
     }

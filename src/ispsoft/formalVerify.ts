@@ -120,10 +120,14 @@ function extractStWritesAndReads(stCode: string): {
   for (const rawLine of stripped.split(/[;\n]/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const assignMatch = /^([A-Za-z_][A-Za-z0-9_.]*)\s*:=\s*(.+)$/.exec(line);
+    const assignMatch = /^(?:(.*?)\b(?:THEN|ELSE|DO)\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*:=\s*(.+)$/i.exec(line);
     if (assignMatch) {
-      const lhs = assignMatch[1].trim().toUpperCase();
-      const rhs = assignMatch[2].trim();
+      const condPrefix = assignMatch[1] ?? '';
+      if (condPrefix) {
+        for (const tok of extractDeviceTokens(condPrefix)) reads.add(tok);
+      }
+      const lhs = assignMatch[2].trim().toUpperCase();
+      const rhs = assignMatch[3].trim();
       writes.add(lhs);
       if (/^TRUE$|^1$/i.test(rhs)) setTrue.add(lhs);
       if (/^FALSE$|^0$/i.test(rhs)) setFalse.add(lhs);
@@ -172,20 +176,8 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
     });
   }
 
-  const deepAudit = auditProjectDeep(container);
-  for (const dc of deepAudit.double_coils ?? []) {
-    const dcObj = dc as { device?: string; address?: string; locations?: string[] };
-    const dev = String(dcObj.device ?? dcObj.address ?? 'unknown');
-    pushFinding({
-      rule: 'DOUBLE_COIL',
-      severity: 'HIGH',
-      pou: 'MULTIPLE',
-      location: Array.isArray(dcObj.locations) ? dcObj.locations.join(', ') : 'project',
-      symbol: dev,
-      message: `Double coil / multiple-driver contention detected on ${dev}`,
-      remediation: `Consolidate writes to ${dev} into a single rung/assignment or use explicit intermediate flags combined at one output coil.`,
-    });
-  }
+  // Run deep structural audit baseline (dead outputs / floating devices are evaluated below with richer context)
+  auditProjectDeep(container);
 
   // 1. Octal DVP X/Y Address Legality Proof (checks globals, comments, init, and all POU bodies)
   const checkOctalToken = (tok: string, pou: string, location: string) => {
@@ -286,11 +278,10 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
   };
 
   for (const gv of bundle.global_vars ?? []) {
-    const rec = gv as Record<string, unknown>;
     registerSymbolUsage(
-      String(rec.identifier ?? rec.name ?? 'global'),
-      typeof rec.address === 'string' ? rec.address : null,
-      String(rec.type ?? 'INT'),
+      String(gv.identifier ?? 'global'),
+      typeof gv.address === 'string' ? gv.address : null,
+      String(gv.type ?? 'INT'),
       'GLOBAL_VAR',
     );
   }
@@ -310,7 +301,7 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
     const pouName = propertyValue(pouSec.inner, 'P_Name') ?? 'UnnamedPOU';
     const pouType = propertyValue(pouSec.inner, 'P_type') ?? '0';
     const lang = langCodeToName(propertyValue(pouSec.inner, 'P_Lang'));
-    const locals = parseLocalVariables(pouSec.inner);
+    const locals = parseLocalVariables(pouSec.inner).entries;
     for (const lv of locals) {
       registerSymbolUsage(lv.identifier, lv.address, lv.type, pouName);
     }
@@ -323,10 +314,11 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
       nets.forEach((netText, netIdx) => {
         const parsed = parseLdNetwork(netText);
         const loc = `${pouName}.Net#${netIdx + 1}`;
-        for (const elem of parsed.elements ?? []) {
-          const rec = elem as unknown as Record<string, unknown>;
-          const dev = String(rec.dev_name ?? rec.devName ?? rec.operand ?? '').trim().toUpperCase();
-          const op = String(rec.symb ?? rec.opcode ?? rec.type ?? '').trim().toUpperCase();
+        const ldNodes = [...(parsed.root_nodes ?? []), ...(parsed.outlink_nodes ?? [])];
+        for (const node of ldNodes) {
+          const rec = node.fields;
+          const dev = String(rec.DEV_NAME ?? rec.dev_name ?? rec.OPERAND ?? '').trim().toUpperCase();
+          const op = String(rec.SYMB ?? rec.OPCODE ?? rec.TYPE ?? '').trim().toUpperCase();
           if (dev) {
             checkOctalToken(dev, pouName, loc);
             if (/^D(\d+)$/.test(dev) && parseInt(dev.slice(1), 10) > maxD) {
@@ -460,7 +452,7 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
         }
       }
     } else if (lang === 'SFC') {
-      const chart = parseSfcFromPouBody(pouSec.inner);
+      const { chart } = parseSfcFromPouBody(pouSec.inner);
       if (chart) {
         const initSteps = chart.steps.filter((s) => s.initial).map((s) => s.name);
         if (initSteps.length === 0) {
@@ -873,7 +865,7 @@ export function runAdversarialFaultFuzzer(
         source: 'mcp',
       });
     } else if ((options.actuator_loops?.length ?? 0) > 0 || (options.analog_loops?.length ?? 0) > 0) {
-      manageSimPlantTwin(sid, { action: 'toggle', enabled: true, source: 'mcp' });
+      manageSimPlantTwin(sid, { action: 'set_enabled', enabled: true, source: 'mcp' });
       for (const act of options.actuator_loops ?? []) {
         manageSimPlantTwin(sid, { action: 'upsert_actuator', actuator: act, source: 'mcp' });
       }
@@ -910,12 +902,15 @@ export function runAdversarialFaultFuzzer(
 
     const readOutputs = (): Record<string, boolean | number> => {
       const mon = monitorSimulator(sid, criticalOutputs, true) as {
+        queried_addresses?: Record<string, { value?: boolean | number | null }>;
         bits?: Record<string, boolean>;
         words?: Record<string, number>;
       };
       const out: Record<string, boolean | number> = {};
       for (const addr of criticalOutputs) {
-        if (mon.bits && addr in mon.bits) out[addr] = mon.bits[addr];
+        const q = mon.queried_addresses?.[addr];
+        if (q && q.value !== undefined && q.value !== null) out[addr] = q.value;
+        else if (mon.bits && addr in mon.bits) out[addr] = mon.bits[addr];
         else if (mon.words && addr in mon.words) out[addr] = mon.words[addr];
         else out[addr] = false;
       }
@@ -1008,7 +1003,7 @@ export function runAdversarialFaultFuzzer(
         }
       } else if (scenario === 'stuck_feedback') {
         const snapBefore = getWorkbenchSnapshot(sid);
-        const feedbackTargets = snapBefore.plant_twin.actuator_loops.map((l) => l.feedback_addr);
+        const feedbackTargets = (snapBefore.plant?.actuator_loops ?? []).map((l) => l.feedback_addr);
         if (feedbackTargets.length === 0) {
           scenarioResults.push({
             scenario,

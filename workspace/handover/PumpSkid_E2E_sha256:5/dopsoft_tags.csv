@@ -1,0 +1,31 @@
+TagName,PLCDevice,DataType,Access,Retain,InitialValue,Comment
+LEVEL_RAW,D0,INT,RW,NO,[@D0@],Tank_Level_Raw_4_20mA
+PUMP1_Fault_Code,D1,INT,RW,NO,0 [@D1@],PUMP1.Fault_Code
+PUMP1_FB_Timer,D2,INT,RW,NO,0 [@D2@],PUMP1.FB_Timer
+LT101_Eng_Out,D3,INT,RW,NO,0 [@D3@],LT101.Eng_Out
+FLOW_KP_REAL,D200,REAL,RW,YES,15 [@D200@],32-bit REAL gain
+BATCH_SP,D202,INT,RW,YES,750 [@D202@],Batch Setpoint Retain
+PUMP1_Run_Count,D203,INT,RW,YES,0 [@D203@],PUMP1.Run_Count
+PUMP1_Auto_Cmd,M0,BOOL,RW,NO,false [@M0@],PUMP1.Auto_Cmd
+PUMP1_Interlock_OK,M1,BOOL,RW,NO,true [@M1@],PUMP1.Interlock_OK
+PUMP_CMD_REQ,M2,BOOL,RW,NO,false [@M2@],Pre-interlock request for PUMP_CMD (Y0)
+PUMP1_Fault,M3,BOOL,RW,NO,false [@M3@],PUMP1.Fault
+PUMP1_Man_Latch,M4,BOOL,RW,NO,false [@M4@],PUMP1.Man_Latch
+LT101_Sensor_Fault,M5,BOOL,RW,NO,false [@M5@],LT101.Sensor_Fault
+LT101_Alarm_HH,M6,BOOL,RW,NO,false [@M6@],LT101.Alarm_HH
+LT101_Alarm_H,M7,BOOL,RW,NO,false [@M7@],LT101.Alarm_H
+LT101_Alarm_L,M8,BOOL,RW,NO,false [@M8@],LT101.Alarm_L
+LT101_Alarm_LL,M9,BOOL,RW,NO,false [@M9@],LT101.Alarm_LL
+START_PB,X0,BOOL,RO,NO,[@X0@],Start_PB
+STOP_PB,X1,BOOL,RO,NO,[@X1@],Stop_PB
+ESTOP_TRIP,X2,BOOL,RO,NO,[@X2@],EStop_Trip
+PUMP_RUN_FB,X3,BOOL,RO,NO,[@X3@],Pump_Run_FB
+PUMP_OL_TRIP,X4,BOOL,RO,NO,[@X4@],Pump_Overload
+RESET_PB,X5,BOOL,RO,NO,[@X5@],Fault_Reset_PB
+VALVE_OPEN_LS,X6,BOOL,RO,NO,[@X6@],Valve_Open_LS
+VALVE_CLOSE_LS,X7,BOOL,RO,NO,[@X7@],Valve_Close_LS
+AUX_SW_1,X10,BOOL,RO,NO,[@X10@],Aux_Switch_Octal_X10
+AUX_SW_2,X11,BOOL,RO,NO,[@X11@],Aux_Switch_Octal_X11
+PUMP_CMD,Y0,BOOL,RW,NO,[@Y0@],Pump_Motor_Cmd
+VALVE_CMD,Y1,BOOL,RW,NO,[@Y1@],Inlet_Valve_Cmd
+ALARM_HORN,Y2,BOOL,RW,NO,[@Y2@],Alarm_Horn

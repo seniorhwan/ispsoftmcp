@@ -29,9 +29,13 @@ import {
   executeMcpTool,
   executeMcpToolAsync,
   getAnnotatedTools,
+  getFullCatalogBaselineTokens,
   getToolDef,
+  getToolsForMode,
   isToolResultError,
+  resolveToolMode,
 } from './src/ispsoft/tools.js';
+import { estimateTokens } from './src/ispsoft/tokenOptimizer.js';
 import {
   decodeStrictBase64,
   getWorkspaceStorageStats,
@@ -59,7 +63,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Idempotency-Key, X-Request-Id',
+    'Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Idempotency-Key, X-Request-Id, X-MCP-Tool-Mode, X-MCP-Toolsets, X-MCP-Compact, X-MCP-Max-Tokens, X-MCP-Structured-Content',
   );
   res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version, X-Request-Id');
   res.setHeader('Cache-Control', 'no-store');
@@ -175,10 +179,48 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
 // ===========================================================================
 // Pure JSON Agent Entrypoint & MCP Streamable HTTP Transport (/mcp)
 // ===========================================================================
+function extractRpcTokenOptions(req: Request) {
+  const modeHeader = typeof req.headers['x-mcp-tool-mode'] === 'string' ? req.headers['x-mcp-tool-mode'].trim() : '';
+  const modeQuery = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
+  const toolsetsHeader = typeof req.headers['x-mcp-toolsets'] === 'string' ? req.headers['x-mcp-toolsets'].trim() : '';
+  const toolsetsQuery = typeof req.query.toolsets === 'string' ? req.query.toolsets.trim() : '';
+  const compactHeader = typeof req.headers['x-mcp-compact'] === 'string' ? req.headers['x-mcp-compact'].trim().toLowerCase() : '';
+  const maxTokensRaw =
+    typeof req.headers['x-mcp-max-tokens'] === 'string'
+      ? Number(req.headers['x-mcp-max-tokens'])
+      : typeof req.query.max_tokens === 'string'
+        ? Number(req.query.max_tokens)
+        : undefined;
+  const structuredHeader =
+    typeof req.headers['x-mcp-structured-content'] === 'string'
+      ? req.headers['x-mcp-structured-content'].trim().toLowerCase()
+      : '';
+
+  return {
+    toolMode: modeQuery || modeHeader || undefined,
+    toolsets: toolsetsQuery || toolsetsHeader || undefined,
+    compact: compactHeader === 'false' || compactHeader === '0' ? false : undefined,
+    maxResponseTokens: typeof maxTokensRaw === 'number' && Number.isFinite(maxTokensRaw) ? maxTokensRaw : undefined,
+    includeStructuredContent:
+      structuredHeader === 'true' || structuredHeader === '1'
+        ? true
+        : structuredHeader === 'false' || structuredHeader === '0'
+          ? false
+          : undefined,
+  };
+}
+
 function buildServerManifest(req: Request) {
   const proto = String(req.headers['x-forwarded-proto'] ?? req.protocol ?? 'http').split(',')[0].trim();
   const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? 'localhost:3000').split(',')[0].trim();
   const mcpUrl = `${proto}://${host}/mcp`;
+  const opts = extractRpcTokenOptions(req);
+  const activeMode = resolveToolMode(opts.toolMode);
+  const exposedTools = getToolsForMode(activeMode, opts.toolsets);
+  const exposedTokens = estimateTokens({ tools: exposedTools });
+  const baselineTokens = getFullCatalogBaselineTokens();
+  const savingsPct =
+    baselineTokens > 0 ? Math.round(((baselineTokens - exposedTokens) / baselineTokens) * 10000) / 100 : 0;
 
   return {
     name: SERVER_NAME,
@@ -190,6 +232,7 @@ function buildServerManifest(req: Request) {
     endpoint: '/mcp',
     endpoints: {
       mcp_http: mcpUrl,
+      mcp_http_full_catalog: `${mcpUrl}?mode=full`,
       mcp_discovery: '/.well-known/mcp.json',
       health: '/api/health',
       ready: '/api/ready',
@@ -224,7 +267,14 @@ function buildServerManifest(req: Request) {
       prompts: { listChanged: false },
       logging: {},
     },
+    toolMode: activeMode,
+    exposedToolCount: exposedTools.length,
     toolCount: MCP_TOOLS.length,
+    tokenOptimization: {
+      exposedSchemaTokensEst: exposedTokens,
+      fullCatalogBaselineTokensEst: baselineTokens,
+      schemaTokenSavingsPct: savingsPct,
+    },
   };
 }
 
@@ -281,9 +331,10 @@ app.get(['/mcp', '/.well-known/mcp.json'], (req: Request, res: Response) => {
     return;
   }
 
+  const opts = extractRpcTokenOptions(req);
   res.json({
     ...buildServerManifest(req),
-    tools: getAnnotatedTools(),
+    tools: getToolsForMode(opts.toolMode, opts.toolsets),
   });
 });
 
@@ -335,6 +386,9 @@ app.post('/mcp', async (req: Request, res: Response) => {
     res.setHeader('Mcp-Session-Id', mcpSessionId);
   }
 
+  const tokenOpts = extractRpcTokenOptions(req);
+  const rpcCtx = { requestId: reqId, idempotencyKeyHeader: idemHeader, mcpSessionId, ...tokenOpts };
+
   if (Array.isArray(req.body)) {
     if (req.body.length === 0 || req.body.length > MAX_RPC_BATCH_SIZE) {
       const msg =
@@ -364,7 +418,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
     }
     const outcomes = [];
     for (const item of req.body) {
-      outcomes.push(await handleSingleRpcAsync(item, { requestId: reqId, idempotencyKeyHeader: idemHeader, mcpSessionId }));
+      outcomes.push(await handleSingleRpcAsync(item, rpcCtx));
     }
     const createdSid = outcomes.find((o) => o.newSessionId)?.newSessionId;
     if (createdSid) res.setHeader('Mcp-Session-Id', createdSid);
@@ -377,7 +431,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
     return;
   }
 
-  const outcome = await handleSingleRpcAsync(req.body, { requestId: reqId, idempotencyKeyHeader: idemHeader, mcpSessionId });
+  const outcome = await handleSingleRpcAsync(req.body, rpcCtx);
   if (outcome.newSessionId) {
     res.setHeader('Mcp-Session-Id', outcome.newSessionId);
   }
@@ -478,10 +532,15 @@ app.get('/api/plc-types', (_req: Request, res: Response) => {
   res.json(executeMcpTool('ispsoft_list_supported_plc_types', {}));
 });
 
-app.get('/api/tools', (_req: Request, res: Response) => {
+app.get('/api/tools', (req: Request, res: Response) => {
+  const modeParam = typeof req.query.mode === 'string' ? req.query.mode : 'full';
+  const toolsetsParam = typeof req.query.toolsets === 'string' ? req.query.toolsets : undefined;
+  const tools = modeParam === 'full' ? getAnnotatedTools() : getToolsForMode(modeParam, toolsetsParam);
   res.json({
-    count: MCP_TOOLS.length,
-    tools: getAnnotatedTools(),
+    mode: modeParam,
+    count: tools.length,
+    totalCatalogCount: MCP_TOOLS.length,
+    tools,
   });
 });
 

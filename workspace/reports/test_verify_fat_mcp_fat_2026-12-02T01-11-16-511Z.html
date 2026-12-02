@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>FAT Commissioning Report — test_verify_fat_mcp.isp</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0F172A; margin: 32px; line-height: 1.5; }
+  h1, h2 { margin: 0 0 8px 0; }
+  h2 { margin-top: 24px; border-bottom: 1px solid #CBD5E1; padding-bottom: 4px; font-size: 16px; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0F172A; padding-bottom: 16px; margin-bottom: 20px; }
+  .verdict { font-weight: 700; font-size: 18px; color: #F59E0B; border: 2px solid #F59E0B; padding: 6px 14px; border-radius: 6px; }
+  .meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #475569; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+  th, td { border: 1px solid #CBD5E1; padding: 6px 10px; text-align: left; }
+  th { background: #F1F5F9; font-weight: 600; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .pass { color: #059669; font-weight: 600; }
+  .warning { color: #D97706; font-weight: 600; }
+  .fail { color: #DC2626; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; }
+  .box { border: 1px solid #CBD5E1; padding: 10px 12px; border-radius: 4px; }
+  .box-label { font-size: 11px; color: #64748B; text-transform: uppercase; }
+  .box-val { font-size: 18px; font-weight: 700; font-family: ui-monospace, monospace; margin-top: 2px; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>PLC Factory Acceptance Test (FAT) Sign-Off Report</h1>
+      <div class="meta">Project: /workspace/test_verify_fat_mcp.isp · Model: ES2 · Hash: isp:sha256:71199cf2db8afb36477431e30e90995c1a809be4b186878ad7498cdd796570b1</div>
+      <div class="meta">Generated: 2026-12-02T01:11:16.511Z · Engineer: Alice &lt;script&gt;alert(1)&lt;/script&gt;</div>
+      <div class="meta" style="margin-top:4px;">Notes: Verified &quot;all&quot; &amp; passed</div>
+    </div>
+    <div class="verdict">PASS_WITH_WARNINGS</div>
+  </div>
+
+  <div class="grid">
+    <div class="box"><div class="box-label">Scans Executed</div><div class="box-val">0</div></div>
+    <div class="box"><div class="box-label">Logic Coverage</div><div class="box-val">71.4%</div></div>
+    <div class="box"><div class="box-label">Max Scan Time</div><div class="box-val">0 ms</div></div>
+    <div class="box"><div class="box-label">Active Forces / Faults</div><div class="box-val">0 / 0</div></div>
+  </div>
+
+  <h2>1. Pre-Download Static Safety Audit</h2>
+  <table>
+    <thead><tr><th>Check</th><th>Status</th><th>Details</th><th>Remediation</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">double_coil</td><td class="pass">PASS</td><td>No duplicate OUT coil assignments detected across active POUs.</td><td>-</td></tr>
+<tr><td class="mono">active_forces</td><td class="pass">PASS</td><td>Zero active I/O forces remaining in simulator.</td><td>-</td></tr>
+<tr><td class="mono">active_faults</td><td class="pass">PASS</td><td>Zero virtual plant faults currently active.</td><td>-</td></tr>
+<tr><td class="mono">safety_invariants</td><td class="pass">PASS</td><td>All 1 safety invariant(s) held with 0 violations.</td><td>-</td></tr>
+<tr><td class="mono">watchdog_timing</td><td class="pass">PASS</td><td>Scan timing nominal (max 0.00 ms vs 100 ms budget).</td><td>-</td></tr>
+<tr><td class="mono">coverage</td><td class="warning">WARNING</td><td>Logic execution coverage is 71.4% (4 uncovered path(s)).</td><td>Exercise uncovered rungs, ST branches, or SFC transitions in FAT scenarios before deployment.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>2. Continuous Safety Invariants</h2>
+  <table><thead><tr><th>Name</th><th>Expression</th><th>Severity</th><th>Checked Scans</th><th>Violations</th></tr></thead><tbody><tr><td>Forward/Reverse Mutual Exclusion</td><td class="mono">NOT (Y0 AND Y1)</td><td>critical</td><td class="mono">20</td><td class="pass">0</td></tr></tbody></table>
+
+  <h2>3. Automated FAT Scenarios</h2>
+  <p class="meta">Suite: test_verify_fat_mcp Commissioning FAT Suite · Result: PASSED (3/3 scenarios)</p>
+        <table><thead><tr><th>Scenario</th><th>Steps</th><th>Status</th><th>Duration</th></tr></thead><tbody><tr><td>Cold Startup &amp; First-Scan Safe State</td><td class="mono">3/3</td><td class="pass">PASS</td><td class="mono">2 ms</td></tr>
+<tr><td>Primary Input X0 Stimulus &amp; Output Response</td><td class="mono">6/6</td><td class="pass">PASS</td><td class="mono">5 ms</td></tr>
+<tr><td>Power-Cycle Warm Restart &amp; Retain Memory Check</td><td class="mono">4/4</td><td class="pass">PASS</td><td class="mono">1 ms</td></tr></tbody></table>
+
+  <h2>4. Logic Execution Coverage by POU</h2>
+  <table>
+    <thead><tr><th>POU</th><th>Language</th><th>Covered / Total</th><th>Coverage</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">Motor_LD</td><td>LD</td><td class="mono">1/2</td><td class="mono">50%</td></tr>
+<tr><td class="mono">Supervision_ST</td><td>ST</td><td class="mono">6/8</td><td class="mono">75%</td></tr>
+<tr><td class="mono">Batch_SFC</td><td>SFC</td><td class="mono">3/4</td><td class="mono">75%</td></tr>
+    </tbody>
+  </table>
+
+  <h2>5. Power-Cycle Retain Audit</h2>
+  <p class="meta">Last Restart: WARM · Retained: 1 · Reset: 1 · First-Scan M1002: ON</p>
+</body>
+</html>

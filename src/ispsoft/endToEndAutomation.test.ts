@@ -436,10 +436,12 @@ test('Pillar 4 & 5: HMI/SCADA exports, CSV formula guard, HTML escaping, and sin
       }),
     });
     assert.equal(rpcRes.status, 200);
-    const rpcJson = (await rpcRes.json()) as { result: { structuredContent: { success: boolean; count: number } } };
-    assert.equal(rpcJson.result.structuredContent.success, true);
-    assert.equal(typeof rpcJson.result.structuredContent.count, 'number');
+    const rpcJson = (await rpcRes.json()) as { result: { content: Array<{ text: string }> } };
+    const parsedRpc = JSON.parse(rpcJson.result.content[0].text) as { success: boolean; count: number };
+    assert.equal(parsedRpc.success, true);
+    assert.equal(typeof parsedRpc.count, 'number');
   } finally {
     server.close();
+    server.closeAllConnections?.();
   }
 });

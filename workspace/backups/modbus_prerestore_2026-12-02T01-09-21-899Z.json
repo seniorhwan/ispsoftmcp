@@ -1,0 +1,17 @@
+{
+  "captured_at": "2026-12-02T01:09:21.899Z",
+  "reason": "auto_pre_restore_backup",
+  "host": "127.0.0.1",
+  "port": 21021,
+  "unit_id": 1,
+  "model": "ES2",
+  "entries": [
+    {
+      "device": "D202",
+      "data_type": "word",
+      "values": [
+        912
+      ]
+    }
+  ]
+}

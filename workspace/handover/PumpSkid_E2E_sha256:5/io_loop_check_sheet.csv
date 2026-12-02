@@ -1,0 +1,17 @@
+LoopID,PLCDevice,TagName,Direction,DataType,ModbusRef,FailSafeState,WiringChecked,ForcedSimTest,FieldLoopVerified,TechnicianInitials,Notes
+LOOP-001,D0,LEVEL_RAW,AI,INT,404097,0,[ ],[ ],[ ],,Tank_Level_Raw_4_20mA
+LOOP-002,D200,FLOW_KP_REAL,AI,REAL,404297,0,[ ],[ ],[ ],,32-bit REAL gain
+LOOP-003,D202,BATCH_SP,AI,INT,404299,0,[ ],[ ],[ ],,Batch Setpoint Retain
+LOOP-004,X0,START_PB,DI,BOOL,101025,FALSE (De-Energized),[ ],[ ],[ ],,Start_PB
+LOOP-005,X1,STOP_PB,DI,BOOL,101026,FALSE (De-Energized),[ ],[ ],[ ],,Stop_PB
+LOOP-006,X2,ESTOP_TRIP,DI,BOOL,101027,FALSE (De-Energized),[ ],[ ],[ ],,EStop_Trip
+LOOP-007,X3,PUMP_RUN_FB,DI,BOOL,101028,FALSE (De-Energized),[ ],[ ],[ ],,Pump_Run_FB
+LOOP-008,X4,PUMP_OL_TRIP,DI,BOOL,101029,FALSE (De-Energized),[ ],[ ],[ ],,Pump_Overload
+LOOP-009,X5,RESET_PB,DI,BOOL,101030,FALSE (De-Energized),[ ],[ ],[ ],,Fault_Reset_PB
+LOOP-010,X6,VALVE_OPEN_LS,DI,BOOL,101031,FALSE (De-Energized),[ ],[ ],[ ],,Valve_Open_LS
+LOOP-011,X7,VALVE_CLOSE_LS,DI,BOOL,101032,FALSE (De-Energized),[ ],[ ],[ ],,Valve_Close_LS
+LOOP-012,X10,AUX_SW_1,DI,BOOL,101033,FALSE (De-Energized),[ ],[ ],[ ],,Aux_Switch_Octal_X10
+LOOP-013,X11,AUX_SW_2,DI,BOOL,101034,FALSE (De-Energized),[ ],[ ],[ ],,Aux_Switch_Octal_X11
+LOOP-014,Y0,PUMP_CMD,DO,BOOL,001281,FALSE (De-Energized),[ ],[ ],[ ],,Pump_Motor_Cmd
+LOOP-015,Y1,VALVE_CMD,DO,BOOL,001282,FALSE (De-Energized),[ ],[ ],[ ],,Inlet_Valve_Cmd
+LOOP-016,Y2,ALARM_HORN,DO,BOOL,001283,FALSE (De-Energized),[ ],[ ],[ ],,Alarm_Horn
