@@ -79,12 +79,17 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   const isSafetyAdminPath = req.path.startsWith('/api/safety');
-  if (!isSafetyAdminPath) {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-  } else {
-    const allowedOrigin = (process.env.ISPSOFT_SAFETY_ADMIN_ORIGIN ?? '').trim();
-    if (allowedOrigin && req.headers.origin === allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (reqOrigin) {
+    const rawAllowed = isSafetyAdminPath
+      ? (process.env.ISPSOFT_SAFETY_ADMIN_ORIGIN ?? '')
+      : (process.env.ISPSOFT_CORS_ALLOWED_ORIGINS ?? '');
+    const allowedOrigins = rawAllowed
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s !== '*');
+    if (allowedOrigins.includes(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Vary', 'Origin');
     }
   }

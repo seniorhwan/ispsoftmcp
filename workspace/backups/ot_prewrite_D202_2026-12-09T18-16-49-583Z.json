@@ -1,0 +1,22 @@
+{
+  "captured_at": "2026-12-09T18:16:49.583Z",
+  "reason": "auto_pre_write_backup",
+  "proposal_id": "CR-A0E30CA55331",
+  "approvers": [
+    "alice"
+  ],
+  "driver_id": "mock-slow-modbus",
+  "host": "127.0.0.1",
+  "port": 50200,
+  "unit_id": 1,
+  "model": "ES2",
+  "entries": [
+    {
+      "device": "D202",
+      "data_type": "word",
+      "values": [
+        750
+      ]
+    }
+  ]
+}

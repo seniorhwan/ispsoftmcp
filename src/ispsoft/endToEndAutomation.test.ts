@@ -242,9 +242,13 @@ test('Pillar 3: Live Soft-PLC Modbus TCP Slave Server <-> Pure-Node Modbus TCP C
   const sim = startSimulatorSession(projPath, 50);
   const sid = sim.session_id;
   const prevWrites = process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED;
+  const prevPermitSecret = process.env.ISPSOFT_PERMIT_SIGNING_SECRET;
+  const prevHumanSecret = process.env.ISPSOFT_HUMAN_APPROVER_SECRET;
   const prevSafetyDir = process.env.ISPSOFT_OT_SAFETY_DIR;
   const isolatedSafetyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-e2e-safety-test-'));
   process.env.ISPSOFT_OT_SAFETY_DIR = isolatedSafetyDir;
+  process.env.ISPSOFT_PERMIT_SIGNING_SECRET = 'e2e-test-permit-signing-secret-at-least-32-chars!';
+  process.env.ISPSOFT_HUMAN_APPROVER_SECRET = 'e2e-human-approver-secret';
   _resetOtSafetyRuntimeCacheForTests();
 
   // Start real TCP Soft-PLC Modbus Slave Server on loopback ephemeral port
@@ -316,7 +320,10 @@ test('Pillar 3: Live Soft-PLC Modbus TCP Slave Server <-> Pure-Node Modbus TCP C
 
     // 5. Zero-Trust Safety Gate: blocked even when env=true without a human-signed execution permit!
     process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED = 'true';
-    updatePlantSafetyPolicy(createDefaultSafetyPolicy(), 'e2e_test_setup');
+    updatePlantSafetyPolicy(
+      { ...createDefaultSafetyPolicy(), allowed_write_addresses: ['D202'] },
+      'e2e_test_setup',
+    );
     const blocked2 = await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'write_device',
       host: '127.0.0.1',
@@ -414,6 +421,10 @@ test('Pillar 3: Live Soft-PLC Modbus TCP Slave Server <-> Pure-Node Modbus TCP C
     _resetOtSafetyRuntimeCacheForTests();
     if (prevSafetyDir === undefined) delete process.env.ISPSOFT_OT_SAFETY_DIR;
     else process.env.ISPSOFT_OT_SAFETY_DIR = prevSafetyDir;
+    if (prevPermitSecret === undefined) delete process.env.ISPSOFT_PERMIT_SIGNING_SECRET;
+    else process.env.ISPSOFT_PERMIT_SIGNING_SECRET = prevPermitSecret;
+    if (prevHumanSecret === undefined) delete process.env.ISPSOFT_HUMAN_APPROVER_SECRET;
+    else process.env.ISPSOFT_HUMAN_APPROVER_SECRET = prevHumanSecret;
     fs.rmSync(isolatedSafetyDir, { recursive: true, force: true });
     if (prevWrites === undefined) delete process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED;
     else process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED = prevWrites;

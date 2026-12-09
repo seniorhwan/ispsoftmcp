@@ -1,0 +1,22 @@
+{
+  "captured_at": "2026-12-09T18:16:49.995Z",
+  "reason": "auto_pre_write_backup",
+  "proposal_id": "CR-E91A67E6268A",
+  "approvers": [
+    "lead_eng"
+  ],
+  "driver_id": "flaky-rollback-driver",
+  "host": "127.0.0.1",
+  "port": 50201,
+  "unit_id": 1,
+  "model": "ES2",
+  "entries": [
+    {
+      "device": "D202",
+      "data_type": "word",
+      "values": [
+        750
+      ]
+    }
+  ]
+}

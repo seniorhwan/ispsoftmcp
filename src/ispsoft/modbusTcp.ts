@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import net from 'node:net';
 import { decodeContainer, inspectContainer } from './containers.js';
 import { mapDevice, reverseMapModbus } from './dvpModbus.js';
@@ -14,7 +15,7 @@ import { runSimModbusProbe } from './simulator.js';
 import { normalizeVirtualPath, readFileBuffer, writeFileBuffer } from './workspace.js';
 
 // =============================================================================
-// 1. Network Target Allowlist & 3-Layer Live Hardware Write Gate
+// 1. Network Target Allowlist (Strict IPv4 CIDR Math + DNS Rebinding Guard)
 // =============================================================================
 
 const BLOCKED_METADATA_HOSTS = new Set([
@@ -26,6 +27,34 @@ const BLOCKED_METADATA_HOSTS = new Set([
   '::',
 ]);
 
+export function parseIpv4ToUint32(ip: string): number | null {
+  const clean = ip.trim();
+  if (!net.isIPv4(clean)) return null;
+  const parts = clean.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    value = (value * 256 + n) >>> 0;
+  }
+  return value;
+}
+
+export function matchesIpv4Cidr(ip: string, cidr: string): boolean {
+  const ipNum = parseIpv4ToUint32(ip);
+  if (ipNum === null) return false;
+  const m = /^(\d+\.\d+\.\d+\.\d+)\/(\d{1,2})$/.exec(cidr.trim());
+  if (!m) return false;
+  const netNum = parseIpv4ToUint32(m[1]);
+  const prefix = Number(m[2]);
+  // Restrict to /8../32 so an overly broad /0 cannot accidentally open the entire internet
+  if (netNum === null || !Number.isInteger(prefix) || prefix < 8 || prefix > 32) return false;
+  const mask = prefix === 32 ? 0xffffffff : (~((1 << (32 - prefix)) - 1)) >>> 0;
+  return (ipNum & mask) === (netNum & mask);
+}
+
 function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase();
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
@@ -34,21 +63,26 @@ function isLoopbackHost(host: string): boolean {
 function isLinkLocalOrBlocked(host: string): boolean {
   const h = host.trim().toLowerCase();
   if (BLOCKED_METADATA_HOSTS.has(h)) return true;
-  if (h.startsWith('169.254.') || h.startsWith('fe80:')) return true;
+  if (h.startsWith('fe80:') || h.startsWith('::ffff:169.254.') || h.startsWith('::ffff:0.')) return true;
+  const ipv4 = parseIpv4ToUint32(h);
+  if (ipv4 !== null) {
+    // 169.254.0.0/16 (link-local / cloud metadata), 0.0.0.0/8 (unspecified), 100.100.100.200/32 (Alibaba metadata)
+    if (matchesIpv4Cidr(h, '169.254.0.0/16') || matchesIpv4Cidr(h, '0.0.0.0/8') || h === '100.100.100.200') {
+      return true;
+    }
+  }
   return false;
 }
 
-function matchesAllowlistEntry(host: string, entry: string): boolean {
+export function matchesAllowlistEntry(host: string, entry: string): boolean {
   const h = host.trim().toLowerCase();
   const e = entry.trim().toLowerCase();
-  if (!e) return false;
-  if (h === e) return true;
-  // Support simple /24 IPv4 CIDR prefix e.g. 192.168.1.0/24
-  const cidr24 = /^(\d+\.\d+\.\d+)\.\d+\/24$/.exec(e);
-  if (cidr24 && h.startsWith(`${cidr24[1]}.`)) return true;
-  const cidr16 = /^(\d+\.\d+)\.\d+\.\d+\/16$/.exec(e);
-  if (cidr16 && h.startsWith(`${cidr16[1]}.`)) return true;
-  return false;
+  if (!e || !h) return false;
+  if (e.includes('/')) {
+    // CIDR entry ONLY matches strict valid IPv4 literals — never hostname prefixes like "192.168.1.evil.com"
+    return matchesIpv4Cidr(h, e);
+  }
+  return h === e;
 }
 
 export function validatePlcTargetHost(host: string, port: number): { host: string; port: number; isLoopback: boolean } {
@@ -80,6 +114,37 @@ export function validatePlcTargetHost(host: string, port: number): { host: strin
   return { host: cleanHost, port, isLoopback: false };
 }
 
+/**
+ * Resolve & pin hostname to a verified IP before opening a TCP socket,
+ * preventing DNS rebinding attacks into link-local/metadata/loopback ranges.
+ */
+async function resolveAndPinPlcHost(host: string, port: number): Promise<string> {
+  const validated = validatePlcTargetHost(host, port);
+  const h = validated.host;
+  if (h.toLowerCase() === 'localhost') return '127.0.0.1';
+  if (net.isIP(h) !== 0) return h;
+
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await dns.lookup(h, { all: true, verbatim: true });
+  } catch (err) {
+    throw new FileTransformError(
+      `Failed to resolve allowlisted PLC hostname "${h}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!records || records.length === 0) {
+    throw new FileTransformError(`PLC hostname "${h}" resolved to no IP addresses.`);
+  }
+  for (const rec of records) {
+    if (isLinkLocalOrBlocked(rec.address) || isLoopbackHost(rec.address)) {
+      throw new FileTransformError(
+        `DNS rebinding blocked: allowlisted hostname "${h}" resolved to prohibited address "${rec.address}".`,
+      );
+    }
+  }
+  return records[0].address;
+}
+
 // =============================================================================
 // 2. Modbus TCP Wire Codec (MBAP + PDU)
 // =============================================================================
@@ -107,11 +172,12 @@ async function sendModbusTcpPdu(
   pdu: Buffer,
   timeoutMs = 3000,
 ): Promise<{ txId: number; unitId: number; responsePdu: Buffer }> {
+  const pinnedIp = await resolveAndPinPlcHost(host, port);
   const txId = nextTransactionId++ & 0xffff;
   const frame = encodeMbapFrame(txId, unitId, pdu);
 
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host, port });
+    const socket = net.createConnection({ host: pinnedIp, port });
     let settled = false;
     let rxBuf = Buffer.alloc(0);
 

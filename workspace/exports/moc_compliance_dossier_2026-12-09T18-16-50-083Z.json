@@ -1,0 +1,517 @@
+{
+  "schema": "iec62443-namur-moc-dossier/2.0",
+  "generated_at": "2026-12-09T18:16:50.083Z",
+  "plant_name": "Delta Pump Station #4",
+  "auditor_name": "IEC 62443 Auditor",
+  "standards_alignment": [
+    "NAMUR NOA NE 178 (Verification of Request / VoR)",
+    "IEC 61511 Clause 8.2.4 (BPCS/SIS Separation & Safe-State Latching)",
+    "IEC 62443-3-3 FR 1/FR 2/FR 3/FR 6/FR 7 (Auth, Use Control, Integrity, Local Hash-Chained Audit, Resilience)",
+    "NIST SP 800-82 Rev. 3 (ICS Management of Change & Deny-by-Default Safety Envelopes)"
+  ],
+  "safety_posture": {
+    "success": true,
+    "safety_architecture": "Zero-Trust OT Safety Control Plane (NAMUR NE 178 VoR + IEC 61511 + IEC 62443-3-3 + NIST SP 800-82)",
+    "live_writes_env_enabled": true,
+    "human_approval_configured": true,
+    "permit_signing_configured": true,
+    "effective_live_write_mode": "HUMAN_PERMIT_GATED",
+    "kill_switch": {
+      "active": false,
+      "epoch": 2,
+      "engaged_at": null,
+      "engaged_by": null,
+      "reason": null,
+      "last_live_write": {
+        "timestamp": "2026-12-09T18:16:50.060Z",
+        "target_id": "127.0.0.1:19388/unit:1",
+        "host": "127.0.0.1",
+        "port": 19388,
+        "unit_id": 1,
+        "model": "ES2",
+        "device": "D202",
+        "previous_values": [
+          750
+        ],
+        "written_values": [
+          815
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T18-16-50-057Z.json",
+        "proposal_id": "CR-1B6A00B773A3"
+      }
+    },
+    "policy_summary": {
+      "policy_version": "2.0.0",
+      "updated_by": "lead_eng",
+      "allowed_write_addresses_count": 1,
+      "allowed_write_addresses": [
+        "D202"
+      ],
+      "forbidden_addresses_count": 0,
+      "numeric_limits_count": 0,
+      "permissive_gate": null,
+      "watchdog_action": "FREEZE_AND_ALERT",
+      "watchdog_fault_devices_count": 0,
+      "dual_approval_required": false,
+      "dual_approval_addresses": [],
+      "require_shadow_twin_proof": false,
+      "blast_radius": {
+        "max_points_per_write": 16,
+        "max_writes_per_window": 10,
+        "window_ms": 60000,
+        "permit_ttl_sec": 300
+      }
+    },
+    "proposals_summary": {
+      "total": 2,
+      "pending_approval": 0,
+      "approved": 0,
+      "executed": 1,
+      "frozen": 0,
+      "rolled_back": 0,
+      "rejected": 0
+    },
+    "audit_chain": {
+      "valid": true,
+      "genesis_only": false,
+      "entry_count": 13,
+      "head_hash": "ebc0cb94360aab2b4f87d30cf7dbbeae2c1af124b6421da9d71f109e5c90b2e7",
+      "ledger_path": "/tmp/ispsoft-safety-audit-ux5NaB/audit_ledger.ndjson",
+      "attestation_scope": "local_file_hash_chain"
+    }
+  },
+  "active_policy": {
+    "policy_version": "2.0.0",
+    "updated_at": "2026-12-09T18:16:50.015Z",
+    "updated_by": "lead_eng",
+    "allowed_write_addresses": [
+      "D202"
+    ],
+    "forbidden_addresses": [],
+    "forbidden_comment_patterns": [
+      "estop",
+      "e_stop",
+      "e-stop",
+      "emergency",
+      "safety_relay",
+      "safety_interlock",
+      "light_curtain",
+      "guard_door",
+      "sil_",
+      "sis_"
+    ],
+    "numeric_limits": {},
+    "permissive_gate": null,
+    "watchdog_fault_devices": [],
+    "watchdog_action": "FREEZE_AND_ALERT",
+    "watchdog_settle_ms": 40,
+    "dual_approval_required": false,
+    "dual_approval_addresses": [],
+    "require_shadow_twin_proof": false,
+    "blast_radius": {
+      "max_points_per_write": 16,
+      "max_writes_per_window": 10,
+      "window_ms": 60000,
+      "permit_ttl_sec": 300
+    }
+  },
+  "audit_chain_verification": {
+    "valid": true,
+    "genesis_only": false,
+    "entry_count": 13,
+    "head_hash": "ebc0cb94360aab2b4f87d30cf7dbbeae2c1af124b6421da9d71f109e5c90b2e7",
+    "ledger_path": "/tmp/ispsoft-safety-audit-ux5NaB/audit_ledger.ndjson",
+    "attestation_scope": "local_file_hash_chain"
+  },
+  "change_proposals": [
+    {
+      "proposal_id": "CR-7B10CCA94D5B",
+      "proposal_hash": "d0fe93aeff9b86c574c866587d737d5e2529b884b5a642c042b69c5dc07fb766",
+      "created_at": "2026-12-09T18:16:50.062Z",
+      "expires_at": "2026-12-09T18:21:50.063Z",
+      "status": "REVOKED",
+      "requested_by": "mcp_agent",
+      "reason": "Will be revoked by kill-switch",
+      "driver_id": "delta-modbus-tcp",
+      "target_id": "127.0.0.1:19388/unit:1",
+      "host": "127.0.0.1",
+      "port": 19388,
+      "unit_id": 1,
+      "model": "ES2",
+      "device": "D202",
+      "data_type": "word",
+      "baseline_values": [
+        815
+      ],
+      "proposed_values": [
+        820
+      ],
+      "affected_tags": [
+        {
+          "device": "D202",
+          "comment": "",
+          "before": 815,
+          "after": 820
+        }
+      ],
+      "required_approvals": 1,
+      "approvals": [
+        {
+          "engineer_id": "lead_eng",
+          "approved_at": "2026-12-09T18:16:50.063Z",
+          "note": "OK"
+        }
+      ],
+      "shadow_twin_proof": {
+        "executed": false,
+        "passed": true,
+        "simulation_fidelity": "ISOLATED_LOGIC_ONLY",
+        "hydrated_points": 0,
+        "hydrated_devices": [],
+        "hydration_warning": "No workspace .isp project_path supplied; neither static proof nor Soft-PLC simulation was executed.",
+        "note": "No workspace .isp project_path supplied; static & Soft-PLC shadow-twin dry-run skipped (set policy.require_shadow_twin_proof=true to enforce mandatory project-backed twin verification).",
+        "proof_receipt_hash": "1046311048c08bb82d24e87e9840b37cecc7c6d03a895322bf4534d3fd044ea5"
+      },
+      "issued_permit_nonce": "9112364b681ea091db1ecf0eec84db26",
+      "status_reason": "Revoked by Plant Kill-Switch (senior_engineer): Emergency stop drill"
+    },
+    {
+      "proposal_id": "CR-1B6A00B773A3",
+      "proposal_hash": "7b11f8ed059995b63912848f0fe75a5a1cade73e9504b20a559c84bff552fc72",
+      "created_at": "2026-12-09T18:16:50.054Z",
+      "expires_at": "2026-12-09T18:21:50.055Z",
+      "status": "EXECUTED",
+      "requested_by": "mcp_agent",
+      "reason": "Baseline live write",
+      "driver_id": "delta-modbus-tcp",
+      "target_id": "127.0.0.1:19388/unit:1",
+      "host": "127.0.0.1",
+      "port": 19388,
+      "unit_id": 1,
+      "model": "ES2",
+      "device": "D202",
+      "data_type": "word",
+      "baseline_values": [
+        750
+      ],
+      "proposed_values": [
+        815
+      ],
+      "affected_tags": [
+        {
+          "device": "D202",
+          "comment": "Pump_Speed_Setpoint_RPM",
+          "before": 750,
+          "after": 815
+        }
+      ],
+      "required_approvals": 1,
+      "approvals": [
+        {
+          "engineer_id": "lead_eng",
+          "approved_at": "2026-12-09T18:16:50.054Z",
+          "note": "OK"
+        }
+      ],
+      "shadow_twin_proof": {
+        "executed": true,
+        "passed": true,
+        "simulation_fidelity": "LIVE_HYDRATED",
+        "hydrated_points": 8,
+        "hydrated_devices": [
+          "D203",
+          "D205",
+          "M10",
+          "M12",
+          "M500",
+          "M600",
+          "X0",
+          "Y0"
+        ],
+        "project_path": "/workspace/OT_Safety_audit.isp",
+        "project_content_hash": "isp:sha256:cd3bbf2a3978b1b6fc8292890459059e4802543df0705dd0fa8c6d365dde3ef7",
+        "static_proof_verdict": "PROVEN_CLEAN",
+        "static_blocking_findings": 0,
+        "scans_simulated": 5,
+        "invariant_violations": [],
+        "predicted_output_changes": {},
+        "note": "Shadow-Twin live-hydrated (8 pts) passed (static=PROVEN_CLEAN, 5 scans, 0 invariant violations).",
+        "proof_receipt_hash": "a020b856fd59947b2613133d8a3e64b71310e6420c408bcc40fc16902aa7aa50"
+      },
+      "project_path": "/workspace/OT_Safety_audit.isp",
+      "issued_permit_nonce": "5806d86297bbd7d22a843e8e3ed3da41",
+      "executed_at": "2026-12-09T18:16:50.059Z",
+      "pre_write_backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T18-16-50-057Z.json"
+    }
+  ],
+  "recent_audit_events": [
+    {
+      "seq": 1,
+      "timestamp": "2026-12-09T18:16:50.015Z",
+      "event_type": "POLICY_UPDATED",
+      "actor_type": "human_engineer",
+      "actor_id": "lead_eng",
+      "outcome": "ALLOWED",
+      "details": {
+        "allowed_write_count": 1,
+        "forbidden_count": 0,
+        "numeric_limit_count": 0,
+        "permissive_gate": null,
+        "watchdog_count": 0,
+        "watchdog_action": "FREEZE_AND_ALERT",
+        "dual_approval_required": false
+      },
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "entry_hash": "900eedc65891e7f4acf4d05dea6b3ecba2eaf4bf383166e9d77a5d914749c7d8"
+    },
+    {
+      "seq": 2,
+      "timestamp": "2026-12-09T18:16:50.053Z",
+      "event_type": "SHADOW_TWIN_PROOF_PASSED",
+      "actor_type": "safety_gate",
+      "actor_id": "shadow_twin_verifier",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "payload_hash": "a020b856fd59947b2613133d8a3e64b71310e6420c408bcc40fc16902aa7aa50",
+      "outcome": "ALLOWED",
+      "details": {
+        "simulation_fidelity": "LIVE_HYDRATED",
+        "hydrated_points": 8,
+        "project_path": "/workspace/OT_Safety_audit.isp",
+        "predicted_output_changes": {}
+      },
+      "prev_hash": "900eedc65891e7f4acf4d05dea6b3ecba2eaf4bf383166e9d77a5d914749c7d8",
+      "entry_hash": "9a1fdb5aad8001a43a3bd2ad93ee403751fa545488b28b3a0e700a95e662e3de"
+    },
+    {
+      "seq": 3,
+      "timestamp": "2026-12-09T18:16:50.054Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B6A00B773A3",
+      "payload_hash": "7b11f8ed059995b63912848f0fe75a5a1cade73e9504b20a559c84bff552fc72",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Baseline live write",
+        "before": [
+          750
+        ],
+        "after": [
+          815
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": true,
+        "simulation_fidelity": "LIVE_HYDRATED"
+      },
+      "prev_hash": "9a1fdb5aad8001a43a3bd2ad93ee403751fa545488b28b3a0e700a95e662e3de",
+      "entry_hash": "0e973f4f2e4b6750867788b233030deda63a37fd697d6a076f3645dbfc94ff50"
+    },
+    {
+      "seq": 4,
+      "timestamp": "2026-12-09T18:16:50.054Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "lead_eng",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B6A00B773A3",
+      "payload_hash": "7b11f8ed059995b63912848f0fe75a5a1cade73e9504b20a559c84bff552fc72",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": "OK"
+      },
+      "prev_hash": "0e973f4f2e4b6750867788b233030deda63a37fd697d6a076f3645dbfc94ff50",
+      "entry_hash": "0d355765523d3a0d1854e9f7b5f64659e53e9b6594601e72dce424816264f157"
+    },
+    {
+      "seq": 5,
+      "timestamp": "2026-12-09T18:16:50.055Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B6A00B773A3",
+      "payload_hash": "7b11f8ed059995b63912848f0fe75a5a1cade73e9504b20a559c84bff552fc72",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "lead_eng"
+        ],
+        "expires_at": "2026-12-09T18:21:50.055Z",
+        "epoch": 1
+      },
+      "prev_hash": "0d355765523d3a0d1854e9f7b5f64659e53e9b6594601e72dce424816264f157",
+      "entry_hash": "81b2d7020cf57993386d4bd5cdfa0bf63c045ff542908fe3dfad178f0399d7f5"
+    },
+    {
+      "seq": 6,
+      "timestamp": "2026-12-09T18:16:50.060Z",
+      "event_type": "LIVE_WRITE_EXECUTED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B6A00B773A3",
+      "payload_hash": "7b11f8ed059995b63912848f0fe75a5a1cade73e9504b20a559c84bff552fc72",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "lead_eng"
+        ],
+        "previous_values": [
+          750
+        ],
+        "written_values": [
+          815
+        ],
+        "readback_values": [
+          815
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T18-16-50-057Z.json"
+      },
+      "prev_hash": "81b2d7020cf57993386d4bd5cdfa0bf63c045ff542908fe3dfad178f0399d7f5",
+      "entry_hash": "1abf35c5c32a99f8b05fc738d88edbf90a2e5b43d1d4d57ea7b4ac13ca99f99a"
+    },
+    {
+      "seq": 7,
+      "timestamp": "2026-12-09T18:16:50.062Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-7B10CCA94D5B",
+      "payload_hash": "d0fe93aeff9b86c574c866587d737d5e2529b884b5a642c042b69c5dc07fb766",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Will be revoked by kill-switch",
+        "before": [
+          815
+        ],
+        "after": [
+          820
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": false,
+        "simulation_fidelity": "ISOLATED_LOGIC_ONLY"
+      },
+      "prev_hash": "1abf35c5c32a99f8b05fc738d88edbf90a2e5b43d1d4d57ea7b4ac13ca99f99a",
+      "entry_hash": "9e22696f77c1e18cd48c3449dd377f0811e58494557bd1f5d04c9c95f6bb5126"
+    },
+    {
+      "seq": 8,
+      "timestamp": "2026-12-09T18:16:50.063Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "lead_eng",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-7B10CCA94D5B",
+      "payload_hash": "d0fe93aeff9b86c574c866587d737d5e2529b884b5a642c042b69c5dc07fb766",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": "OK"
+      },
+      "prev_hash": "9e22696f77c1e18cd48c3449dd377f0811e58494557bd1f5d04c9c95f6bb5126",
+      "entry_hash": "331507def36dc44cb8b247378378638bc6932f0c3771f31650304123949fbead"
+    },
+    {
+      "seq": 9,
+      "timestamp": "2026-12-09T18:16:50.063Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-7B10CCA94D5B",
+      "payload_hash": "d0fe93aeff9b86c574c866587d737d5e2529b884b5a642c042b69c5dc07fb766",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "lead_eng"
+        ],
+        "expires_at": "2026-12-09T18:21:50.063Z",
+        "epoch": 1
+      },
+      "prev_hash": "331507def36dc44cb8b247378378638bc6932f0c3771f31650304123949fbead",
+      "entry_hash": "5f91c5cbcdf7e83c7a2d432076fd9fb2e83738528721808fff04adb9df160d8b"
+    },
+    {
+      "seq": 10,
+      "timestamp": "2026-12-09T18:16:50.067Z",
+      "event_type": "KILL_SWITCH_ENGAGED",
+      "actor_type": "human_engineer",
+      "actor_id": "senior_engineer",
+      "outcome": "BLOCKED",
+      "details": {
+        "epoch": 2,
+        "reason": "Emergency stop drill",
+        "revoked_proposals": 1
+      },
+      "prev_hash": "5f91c5cbcdf7e83c7a2d432076fd9fb2e83738528721808fff04adb9df160d8b",
+      "entry_hash": "241bec92e555bf629b60671ddd8b4c731315cf68a7c9844890b0f54b46b3f9c0"
+    },
+    {
+      "seq": 11,
+      "timestamp": "2026-12-09T18:16:50.069Z",
+      "event_type": "EMERGENCY_ROLLBACK_EXECUTED",
+      "actor_type": "human_engineer",
+      "actor_id": "senior_engineer",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B6A00B773A3",
+      "outcome": "ROLLED_BACK",
+      "details": {
+        "reason": "Emergency stop drill",
+        "restored_values": [
+          750
+        ],
+        "readback_values": [
+          750
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T18-16-50-057Z.json"
+      },
+      "prev_hash": "241bec92e555bf629b60671ddd8b4c731315cf68a7c9844890b0f54b46b3f9c0",
+      "entry_hash": "d9f1ef890b04433c78c3818dcd5ac45456031f1fb10f5ad2d7b8b44e9491bdc6"
+    },
+    {
+      "seq": 12,
+      "timestamp": "2026-12-09T18:16:50.078Z",
+      "event_type": "KILL_SWITCH_RELEASED",
+      "actor_type": "human_engineer",
+      "actor_id": "senior_engineer",
+      "outcome": "ALLOWED",
+      "details": {
+        "epoch": 2,
+        "reason": "All clear"
+      },
+      "prev_hash": "d9f1ef890b04433c78c3818dcd5ac45456031f1fb10f5ad2d7b8b44e9491bdc6",
+      "entry_hash": "eba4b5c0bbad071f9b9542d7f5dc54466d77e7ee4fd8356af9dca70acdf0eb94"
+    },
+    {
+      "seq": 13,
+      "timestamp": "2026-12-09T18:16:50.079Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:19388/unit:1",
+      "device": "D202",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "PERMIT_REVOKED",
+        "error": "Execution permit was revoked by a Plant Kill-Switch event (permit epoch 1 != current epoch 2)."
+      },
+      "prev_hash": "eba4b5c0bbad071f9b9542d7f5dc54466d77e7ee4fd8356af9dca70acdf0eb94",
+      "entry_hash": "ebc0cb94360aab2b4f87d30cf7dbbeae2c1af124b6421da9d71f109e5c90b2e7"
+    }
+  ],
+  "dossier_sha256": "83ccb56135cb464235b4ff5188b02cd2024f101f10d05c84e1c4ffbbd00a2dcb"
+}
