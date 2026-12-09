@@ -1,13 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { buildProjectFromBundle } from './authoring.js';
 import { compileMachineSpecToProject } from './specCompiler.js';
 import { runAdversarialFaultFuzzer, runDeepStaticProofs } from './formalVerify.js';
 import { executeMcpTool, executeMcpToolAsync } from './tools.js';
 import { controlSimulator, startSimulatorSession } from './simulator.js';
 import { hasFile, readFileBuffer, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
-import { approveChangeProposalByHuman, createDefaultSafetyPolicy, updatePlantSafetyPolicy } from './otSafetyControlPlane.js';
+import {
+  _resetOtSafetyRuntimeCacheForTests,
+  approveChangeProposalByHuman,
+  createDefaultSafetyPolicy,
+  updatePlantSafetyPolicy,
+} from './otSafetyControlPlane.js';
 
 seedDefaultWorkspace();
 
@@ -234,6 +242,10 @@ test('Pillar 3: Live Soft-PLC Modbus TCP Slave Server <-> Pure-Node Modbus TCP C
   const sim = startSimulatorSession(projPath, 50);
   const sid = sim.session_id;
   const prevWrites = process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED;
+  const prevSafetyDir = process.env.ISPSOFT_OT_SAFETY_DIR;
+  const isolatedSafetyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-e2e-safety-test-'));
+  process.env.ISPSOFT_OT_SAFETY_DIR = isolatedSafetyDir;
+  _resetOtSafetyRuntimeCacheForTests();
 
   // Start real TCP Soft-PLC Modbus Slave Server on loopback ephemeral port
   const started = (await executeMcpToolAsync('ispsoft_sim_modbus_tcp_server', {
@@ -399,6 +411,10 @@ test('Pillar 3: Live Soft-PLC Modbus TCP Slave Server <-> Pure-Node Modbus TCP C
     })) as { success: boolean; values: number[] };
     assert.deepEqual(readRestored.values, [750]);
   } finally {
+    _resetOtSafetyRuntimeCacheForTests();
+    if (prevSafetyDir === undefined) delete process.env.ISPSOFT_OT_SAFETY_DIR;
+    else process.env.ISPSOFT_OT_SAFETY_DIR = prevSafetyDir;
+    fs.rmSync(isolatedSafetyDir, { recursive: true, force: true });
     if (prevWrites === undefined) delete process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED;
     else process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED = prevWrites;
     await executeMcpToolAsync('ispsoft_sim_modbus_tcp_server', { action: 'stop', server_id: started.server.server_id });

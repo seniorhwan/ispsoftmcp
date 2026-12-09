@@ -80,21 +80,6 @@ export function validatePlcTargetHost(host: string, port: number): { host: strin
   return { host: cleanHost, port, isLoopback: false };
 }
 
-export function assertLiveWriteAllowed(confirmLiveWrite?: boolean): void {
-  const envVal = String(process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED ?? '').trim().toLowerCase();
-  const envEnabled = envVal === 'true' || envVal === '1' || envVal === 'yes';
-  if (!envEnabled) {
-    throw new FileTransformError(
-      'LIVE_PLC_WRITE_BLOCKED: Live Modbus TCP client defaults to strict read-only mode. Set ISPSOFT_LIVE_PLC_WRITES_ENABLED=true on the server AND pass confirm_live_write=true to permit gated field PLC writes.',
-    );
-  }
-  if (confirmLiveWrite !== true) {
-    throw new FileTransformError(
-      'LIVE_PLC_WRITE_BLOCKED: Explicit per-call confirmation is required. Pass confirm_live_write=true to acknowledge live controller mutation (an automatic pre-write backup will be captured first).',
-    );
-  }
-}
-
 // =============================================================================
 // 2. Modbus TCP Wire Codec (MBAP + PDU)
 // =============================================================================
@@ -212,6 +197,8 @@ export interface ModbusTcpClientRequest {
   values?: Array<number | boolean>;
   confirm_live_write?: boolean;
   permit_token?: string;
+  /** For multi-range restore_snapshot: map of device address (e.g. "D200") -> single-use human-signed permit_token */
+  permit_tokens?: Record<string, string>;
   // For backup_snapshot
   ranges?: Array<{ device: string; count: number }>;
   backup_name?: string;
@@ -621,13 +608,34 @@ export async function executeModbusTcpClient(req: ModbusTcpClientRequest): Promi
       model,
       timeoutMs,
     });
+
+    // Fail-fast permit resolution for multi-entry snapshots so we never half-restore
+    const normalizedPermitMap: Record<string, string> = {};
+    if (req.permit_tokens && typeof req.permit_tokens === 'object') {
+      for (const [k, v] of Object.entries(req.permit_tokens)) {
+        normalizedPermitMap[k.trim().toUpperCase()] = String(v ?? '').trim();
+      }
+    }
+    if (snapDoc.entries.length > 1) {
+      const missing = snapDoc.entries
+        .map((e) => e.device.trim().toUpperCase())
+        .filter((d) => !normalizedPermitMap[d]);
+      if (missing.length > 0) {
+        throw new FileTransformError(
+          `HUMAN_PERMIT_REQUIRED: Multi-range snapshot "${snapNorm}" requires an individual human-signed permit_token per range in permit_tokens. Missing permits for: ${missing.join(', ')}.`,
+        );
+      }
+    }
+
     const results: Record<string, unknown>[] = [];
     let restoredPoints = 0;
     for (const entry of snapDoc.entries) {
+      const devKey = entry.device.trim().toUpperCase();
+      const tokenForEntry = normalizedPermitMap[devKey] || req.permit_token;
       const res = await executeGatedLiveWrite(driver, {
         device: entry.device,
         values: entry.values,
-        permitToken: req.permit_token,
+        permitToken: tokenForEntry,
         projectPath: req.project_path,
         actorId: 'mcp_agent',
       });

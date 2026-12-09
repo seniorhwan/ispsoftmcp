@@ -822,6 +822,7 @@ function requireHumanOperatorAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
   res.locals.humanEngineerId = auth.engineer_id ?? 'senior_engineer';
+  res.locals.humanCredentialFingerprint = auth.credential_fingerprint ?? '';
   next();
 }
 
@@ -849,14 +850,17 @@ app.get('/api/safety/proposals/:id', (req: Request, res: Response) => {
 app.post('/api/safety/proposals/:id/approve', (req: Request, res: Response) => {
   try {
     const engineerId = String(res.locals.humanEngineerId ?? 'senior_engineer');
+    const credFp = String(res.locals.humanCredentialFingerprint ?? '') || undefined;
     const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
-    const out = approveChangeProposalByHuman(String(req.params.id ?? ''), engineerId, note);
+    const out = approveChangeProposalByHuman(String(req.params.id ?? ''), engineerId, note, credFp);
     res.json({ success: true, engineer_id: engineerId, ...out });
   } catch (err) {
-    res.status(400).json({
+    const msg = err instanceof Error ? err.message : String(err);
+    const isMissing = msg.startsWith('Unknown change proposal');
+    res.status(isMissing ? 404 : 400).json({
       success: false,
-      error_code: 'VALIDATION_ERROR',
-      error: err instanceof Error ? err.message : String(err),
+      error_code: isMissing ? 'NOT_FOUND' : 'VALIDATION_ERROR',
+      error: msg,
     });
   }
 });
@@ -868,10 +872,12 @@ app.post('/api/safety/proposals/:id/reject', (req: Request, res: Response) => {
     const proposal = rejectChangeProposalByHuman(String(req.params.id ?? ''), engineerId, reason);
     res.json({ success: true, engineer_id: engineerId, proposal });
   } catch (err) {
-    res.status(400).json({
+    const msg = err instanceof Error ? err.message : String(err);
+    const isMissing = msg.startsWith('Unknown change proposal');
+    res.status(isMissing ? 404 : 400).json({
       success: false,
-      error_code: 'VALIDATION_ERROR',
-      error: err instanceof Error ? err.message : String(err),
+      error_code: isMissing ? 'NOT_FOUND' : 'VALIDATION_ERROR',
+      error: msg,
     });
   }
 });

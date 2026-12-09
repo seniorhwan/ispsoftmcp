@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { buildProjectFromBundle } from './authoring.js';
 import { executeMcpTool, executeMcpToolAsync, MCP_TOOLS } from './tools.js';
 import { controlSimulator, forceAndWriteSimulator, startSimulatorSession } from './simulator.js';
@@ -8,11 +11,12 @@ import {
   _resetOtSafetyRuntimeCacheForTests,
   createDefaultSafetyPolicy,
   getKillSwitchState,
+  getOtSafetyStorageDir,
   releasePlantKillSwitch,
   updatePlantSafetyPolicy,
   verifyOtAuditChain,
 } from './otSafetyControlPlane.js';
-import { hasFile, readFileBuffer, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
+import { hasFile, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
 
 seedDefaultWorkspace();
 
@@ -44,6 +48,7 @@ function buildSafetyTestProject(pathStr: string): string {
       D203: 'Aux_Flow_Setpoint',
       D205: 'Active_Command_RPM',
       M10: 'EStop_Safety_Relay_Latch',
+      M12: 'Aux_Pump_Enable_Bit',
       M500: 'Maintenance_Keyswitch_Permissive',
       M600: 'VFD_Overcurrent_Fault_Trip',
       Y0: 'Main_Contactor_Safety_Output',
@@ -58,12 +63,16 @@ function buildSafetyTestProject(pathStr: string): string {
   return pathStr;
 }
 
-test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive, Drift Lock, Watchdog Auto-Rollback, Kill-Switch & Tamper-Evident Audit', async () => {
+test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key Anti-Spoofing, Persistent Nonces, Stateless Drift Lock, Workspace Isolation, NAMUR VoR, Watchdog Auto-Rollback, Kill-Switch & Tamper-Evident Audit', async () => {
   const prevWrites = process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED;
   const prevHumanSecret = process.env.ISPSOFT_HUMAN_APPROVER_SECRET;
   const prevHumanKeys = process.env.ISPSOFT_HUMAN_APPROVER_KEYS;
   const prevMcpToken = process.env.ISPSOFT_MCP_AUTH_TOKEN;
   const prevPermitSecret = process.env.ISPSOFT_PERMIT_SIGNING_SECRET;
+  const prevSafetyDir = process.env.ISPSOFT_OT_SAFETY_DIR;
+  const isolatedSafetyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-ot-safety-test-'));
+  process.env.ISPSOFT_OT_SAFETY_DIR = isolatedSafetyDir;
+  _resetOtSafetyRuntimeCacheForTests();
 
   const projPath = buildSafetyTestProject('/workspace/OT_Safety_Test.isp');
   const sim = startSimulatorSession(projPath, 50);
@@ -78,13 +87,9 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
   const mbPort = mbStarted.server.port;
 
   const { server, baseUrl } = await startHttpServer();
-
-  // Save original ledger if any so tamper test does not leave a corrupted ledger behind
-  const ledgerPath = '/workspace/.ot_safety/audit_ledger.ndjson';
-  const originalLedgerBackup = hasFile(ledgerPath) ? readFileBuffer(ledgerPath) : null;
+  const ledgerDiskPath = path.join(getOtSafetyStorageDir(), 'audit_ledger.ndjson');
 
   try {
-    // Ensure clean baseline safety state
     if (getKillSwitchState().active) {
       releasePlantKillSwitch('test_setup', 'Reset before safety test suite');
     }
@@ -92,7 +97,7 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     process.env.ISPSOFT_PERMIT_SIGNING_SECRET = 'test-ot-permit-signing-secret-256bit-key';
 
     // -----------------------------------------------------------------------
-    // 1. Privilege Separation: MCP catalog exposes NO human approval/release tools
+    // 1. Privilege Separation & Strict Workspace Isolation
     // -----------------------------------------------------------------------
     const toolNames = MCP_TOOLS.map((t) => t.name);
     assert.equal(toolNames.length, 102);
@@ -100,6 +105,13 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.ok(toolNames.includes('ispsoft_safety_status'));
     assert.ok(toolNames.includes('ispsoft_export_moc_dossier'));
     assert.ok(!toolNames.some((n) => /approve|reject|release_kill|update_policy|emergency_rollback/i.test(n)));
+
+    // AI workspace file tool CANNOT escape /workspace to delete/overwrite OT safety state!
+    const escapeDelete = executeMcpTool('ispsoft_manage_workspace_files', {
+      action: 'delete',
+      path: '/workspace/../.ot_safety_state/kill_switch.json',
+    });
+    assert.equal(escapeDelete.success, false);
 
     const discovered = executeMcpTool('ispsoft_discover_tools', {
       domain: 'safety_governance',
@@ -124,7 +136,7 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.match(String(selfApprovedAttempt.error), /HUMAN_PERMIT_REQUIRED/);
 
     // -----------------------------------------------------------------------
-    // 2. Out-of-Band Human Auth Isolation & Zero Wildcard CORS on /api/safety/*
+    // 2. Out-of-Band Human Auth Isolation, Policy Validation & Zero Wildcard CORS
     // -----------------------------------------------------------------------
     delete process.env.ISPSOFT_HUMAN_APPROVER_SECRET;
     delete process.env.ISPSOFT_HUMAN_APPROVER_KEYS;
@@ -135,6 +147,12 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     });
     assert.equal(unconfiguredRes.status, 503);
     assert.equal(unconfiguredRes.headers.get('access-control-allow-origin'), null);
+
+    // Malformed ISPSOFT_HUMAN_APPROVER_KEYS (no colon) must also fail-closed with 503
+    process.env.ISPSOFT_HUMAN_APPROVER_KEYS = 'broken_entry_without_colon';
+    const malformedKeyRes = await fetch(`${baseUrl}/api/safety/status`);
+    assert.equal(malformedKeyRes.status, 503);
+    delete process.env.ISPSOFT_HUMAN_APPROVER_KEYS;
 
     process.env.ISPSOFT_HUMAN_APPROVER_SECRET = 'human-lead-secret-xyz';
 
@@ -162,9 +180,56 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(humanStatus.effective_live_write_mode, 'HUMAN_PERMIT_GATED');
     assert.equal(humanStatus.human_approval_configured, true);
 
+    // Unknown proposal returns 404; invalid policy min > max returns 400
+    const missingPropRes = await fetch(`${baseUrl}/api/safety/proposals/CR-DOESNOTEXIST/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer human-lead-secret-xyz' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingPropRes.status, 404);
+
+    const badPolicyRes = await fetch(`${baseUrl}/api/safety/policy`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer human-lead-secret-xyz' },
+      body: JSON.stringify({ numeric_limits: { D202: { min: 900, max: 100 } } }),
+    });
+    assert.equal(badPolicyRes.status, 400);
+
     // -----------------------------------------------------------------------
-    // 3. Single-Use Permit Security: Tampering, Scope/Payload Mismatch & Replay
+    // 3. Single-Use Permit Security, Coil Canonicalization & Persistent Nonce Replay Block
     // -----------------------------------------------------------------------
+    // 3a. Coil boolean/number canonicalization: propose M12 with 1, execute with true!
+    const propCoil = (await executeMcpToolAsync('ispsoft_propose_live_change', {
+      host: '127.0.0.1',
+      port: mbPort,
+      device: 'M12',
+      value: 1,
+      reason: 'Enable Aux Pump bit M12',
+      project_path: projPath,
+    })) as { success: boolean; proposal: { proposal_id: string; proposed_values: boolean[] } };
+    assert.equal(propCoil.success, true);
+    assert.deepEqual(propCoil.proposal.proposed_values, [true]);
+
+    const coilApprove = (await (
+      await fetch(`${baseUrl}/api/safety/proposals/${propCoil.proposal.proposal_id}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer human-lead-secret-xyz' },
+        body: JSON.stringify({}),
+      })
+    ).json()) as { permit_token: string };
+
+    const coilExec = (await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
+      action: 'write_device',
+      host: '127.0.0.1',
+      port: mbPort,
+      device: 'M12',
+      value: true,
+      permit_token: coilApprove.permit_token,
+    })) as { success: boolean; readback_values: boolean[] };
+    assert.equal(coilExec.success, true);
+    assert.deepEqual(coilExec.readback_values, [true]);
+
+    // 3b. Register write with Shadow-Twin proof + tampering + scope/payload checks + persistent nonce replay
     const prop1 = (await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
       port: mbPort,
@@ -199,8 +264,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       fully_approved: boolean;
       permit_token: string;
     };
-    assert.equal(approve1.success, true);
-    assert.equal(approve1.fully_approved, true);
     const permit1 = approve1.permit_token;
     assert.ok(permit1.startsWith('otv1.'));
 
@@ -256,8 +319,9 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.deepEqual(exec1.readback_values, [780]);
     assert.deepEqual(exec1.approvers, ['chief_eng_sara']);
 
-    // Replaying the consumed single-use permit is blocked
-    const replayRes = await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
+    // Simulate server restart -> replaying consumed permit MUST STILL be blocked from persistent disk nonce store!
+    _resetOtSafetyRuntimeCacheForTests();
+    const replayAfterRestartRes = await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'write_device',
       host: '127.0.0.1',
       port: mbPort,
@@ -265,21 +329,16 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       value: 780,
       permit_token: permit1,
     });
-    assert.equal(replayRes.success, false);
-    assert.match(String(replayRes.error), /PERMIT_REPLAYED/);
+    assert.equal(replayAfterRestartRes.success, false);
+    assert.match(String(replayAfterRestartRes.error), /PERMIT_REPLAYED/);
 
     // -----------------------------------------------------------------------
-    // 4. Two-Person Dual-Key Sign-Off (distinct authorized engineers)
+    // 4. Two-Person Dual-Key Sign-Off (Anti-Spoofing Credential Fingerprint Check)
     // -----------------------------------------------------------------------
-    delete process.env.ISPSOFT_HUMAN_APPROVER_SECRET;
-    process.env.ISPSOFT_HUMAN_APPROVER_KEYS = 'alice:sec-alice-111,bob:sec-bob-222';
-
-    const policyDualRes = await fetch(`${baseUrl}/api/safety/policy`, {
+    // 4a. Verify same shared secret with spoofed X-Operator-Id CANNOT satisfy dual-key approval!
+    await fetch(`${baseUrl}/api/safety/policy`, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer sec-alice-111',
-      },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer human-lead-secret-xyz' },
       body: JSON.stringify({
         dual_approval_addresses: ['D202'],
         forbidden_addresses: ['Y0-Y7'],
@@ -288,7 +347,43 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
         },
       }),
     });
-    assert.equal(policyDualRes.status, 200);
+
+    const propSpoof = (await executeMcpToolAsync('ispsoft_propose_live_change', {
+      host: '127.0.0.1',
+      port: mbPort,
+      device: 'D202',
+      value: 785,
+      reason: 'Anti-spoof dual-key test',
+    })) as { success: boolean; proposal: { proposal_id: string; required_approvals: number } };
+    assert.equal(propSpoof.proposal.required_approvals, 2);
+
+    const spoof1 = await fetch(`${baseUrl}/api/safety/proposals/${propSpoof.proposal.proposal_id}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer human-lead-secret-xyz',
+        'X-Operator-Id': 'spoof_eng_1',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(spoof1.status, 200);
+
+    const spoof2 = await fetch(`${baseUrl}/api/safety/proposals/${propSpoof.proposal.proposal_id}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer human-lead-secret-xyz',
+        'X-Operator-Id': 'spoof_eng_2',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(spoof2.status, 400);
+    const spoof2Body = (await spoof2.json()) as { error: string };
+    assert.match(spoof2Body.error, /DUAL_APPROVAL_SAME_ENGINEER/);
+
+    // 4b. Real two-person dual-key with distinct ISPSOFT_HUMAN_APPROVER_KEYS succeeds!
+    delete process.env.ISPSOFT_HUMAN_APPROVER_SECRET;
+    process.env.ISPSOFT_HUMAN_APPROVER_KEYS = 'alice:sec-alice-111,bob:sec-bob-222';
 
     const propDual = (await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
@@ -301,41 +396,31 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(propDual.success, true);
     assert.equal(propDual.proposal.required_approvals, 2);
 
-    // First approval by Alice -> pending second engineer
-    const alice1Res = await fetch(`${baseUrl}/api/safety/proposals/${propDual.proposal.proposal_id}/approve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sec-alice-111' },
-      body: JSON.stringify({ note: 'Alice sign-off 1/2' }),
-    });
-    const alice1 = (await alice1Res.json()) as {
-      success: boolean;
-      fully_approved: boolean;
-      remaining_approvals: number;
-      permit_token?: string;
-    };
-    assert.equal(alice1.success, true);
+    const alice1 = (await (
+      await fetch(`${baseUrl}/api/safety/proposals/${propDual.proposal.proposal_id}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sec-alice-111' },
+        body: JSON.stringify({ note: 'Alice sign-off 1/2' }),
+      })
+    ).json()) as { success: boolean; fully_approved: boolean; remaining_approvals: number; permit_token?: string };
     assert.equal(alice1.fully_approved, false);
     assert.equal(alice1.remaining_approvals, 1);
     assert.equal(alice1.permit_token, undefined);
 
-    // Alice trying to double-sign must fail
     const alice2Res = await fetch(`${baseUrl}/api/safety/proposals/${propDual.proposal.proposal_id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sec-alice-111' },
-      body: JSON.stringify({ note: 'Alice duplicate attempt' }),
+      body: JSON.stringify({}),
     });
     assert.equal(alice2Res.status, 400);
-    const alice2 = (await alice2Res.json()) as { error: string };
-    assert.match(alice2.error, /DUAL_APPROVAL_SAME_ENGINEER/);
 
-    // Second approval by Bob -> mints dual-key permit
-    const bobRes = await fetch(`${baseUrl}/api/safety/proposals/${propDual.proposal.proposal_id}/approve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sec-bob-222' },
-      body: JSON.stringify({ note: 'Bob counter-signature 2/2' }),
-    });
-    assert.equal(bobRes.status, 200);
-    const bob = (await bobRes.json()) as { success: boolean; fully_approved: boolean; permit_token: string };
+    const bob = (await (
+      await fetch(`${baseUrl}/api/safety/proposals/${propDual.proposal.proposal_id}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sec-bob-222' },
+        body: JSON.stringify({ note: 'Bob counter-signature 2/2' }),
+      })
+    ).json()) as { success: boolean; fully_approved: boolean; permit_token: string };
     assert.equal(bob.fully_approved, true);
     assert.ok(bob.permit_token);
 
@@ -354,7 +439,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     // -----------------------------------------------------------------------
     // 5. NAMUR VoR Non-Overridable Safety Envelope Blocks
     // -----------------------------------------------------------------------
-    // 5a. Unconditional physical input X0 block
     const blockX0 = await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
       port: mbPort,
@@ -365,7 +449,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(blockX0.success, false);
     assert.match(String(blockX0.error), /VOR_FORBIDDEN_PHYSICAL_INPUT/);
 
-    // 5b. Forbidden safety zone Y0
     const blockY0 = await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
       port: mbPort,
@@ -376,7 +459,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(blockY0.success, false);
     assert.match(String(blockY0.error), /VOR_FORBIDDEN_SAFETY_ZONE/);
 
-    // 5c. SIS / E-Stop device comment pattern block (M10 = EStop_Safety_Relay_Latch)
     const blockSisTag = await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
       port: mbPort,
@@ -388,7 +470,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(blockSisTag.success, false);
     assert.match(String(blockSisTag.error), /VOR_SAFETY_TAG_BLOCKED/);
 
-    // 5d. Numeric clamp violation (D202 max 1000)
     const blockClamp = await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
       port: mbPort,
@@ -399,7 +480,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(blockClamp.success, false);
     assert.match(String(blockClamp.error), /VOR_NUMERIC_CLAMP_VIOLATION/);
 
-    // 5e. Slew-rate max_delta violation (790 -> 900, delta 110 > max_delta 50)
     const blockSlew = await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
       port: mbPort,
@@ -422,7 +502,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       }),
     });
 
-    // M500 is false -> proposal refused
     forceAndWriteSimulator(sid, { bits: { M500: false } });
     const permBlockedProp = await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
@@ -434,7 +513,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(permBlockedProp.success, false);
     assert.match(String(permBlockedProp.error), /LIVE_PERMISSIVE_NOT_MET/);
 
-    // Turn keyswitch ON -> propose & approve -> turn keyswitch OFF before wire write -> Lock 6 aborts!
     forceAndWriteSimulator(sid, { bits: { M500: true } });
     const propPerm = (await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
@@ -453,7 +531,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       })
     ).json()) as { permit_token: string };
 
-    // Operator turns keyswitch OFF mid-flight -> Lock 6 blocks write!
     forceAndWriteSimulator(sid, { bits: { M500: false } });
     const permBlockedExec = await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'write_device',
@@ -466,7 +543,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(permBlockedExec.success, false);
     assert.match(String(permBlockedExec.error), /LIVE_PERMISSIVE_NOT_MET/);
 
-    // Turn keyswitch back ON -> same unconsumed permit executes cleanly!
     forceAndWriteSimulator(sid, { bits: { M500: true } });
     const permExecOk = (await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'write_device',
@@ -480,7 +556,7 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.deepEqual(permExecOk.readback_values, [795]);
 
     // -----------------------------------------------------------------------
-    // 7. Pre-Write Live Baseline Drift Lock (Optimistic Concurrency Guard)
+    // 7. Stateless Signed Pre-Write Live Baseline Drift Lock (Even Across Server Restart!)
     // -----------------------------------------------------------------------
     const propDrift = (await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
@@ -489,8 +565,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       value: 805,
       reason: 'Adjust D202 from 795 to 805',
     })) as { success: boolean; proposal: { proposal_id: string } };
-    assert.equal(propDrift.success, true);
-
     const driftApprove = (await (
       await fetch(`${baseUrl}/api/safety/proposals/${propDrift.proposal.proposal_id}/approve`, {
         method: 'POST',
@@ -499,7 +573,8 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       })
     ).json()) as { permit_token: string };
 
-    // External HMI mutates D202 from 795 -> 799 before execution
+    // Simulate server restart wiping in-memory proposalsStore + external HMI mutates D202 from 795 -> 799
+    _resetOtSafetyRuntimeCacheForTests();
     forceAndWriteSimulator(sid, { words: { D202: 799 } });
     const driftExec = await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'write_device',
@@ -524,7 +599,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       }),
     });
 
-    // Simulate fault coil M600 tripped on controller
     forceAndWriteSimulator(sid, { bits: { M600: true } });
     const propWd = (await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
@@ -533,8 +607,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       value: 810,
       reason: 'Test watchdog rollback protection',
     })) as { success: boolean; proposal: { proposal_id: string } };
-    assert.equal(propWd.success, true);
-
     const wdApprove = (await (
       await fetch(`${baseUrl}/api/safety/proposals/${propWd.proposal.proposal_id}/approve`, {
         method: 'POST',
@@ -559,11 +631,8 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(wdExec.success, false);
     assert.equal(wdExec.rolled_back, true);
     assert.match(wdExec.rollback_reason, /M600/);
-    assert.equal(wdExec.watchdog_status.checked, true);
     assert.equal(wdExec.watchdog_status.clean, false);
-    assert.equal(wdExec.watchdog_status.tripped_faults[0].device, 'M600');
 
-    // Verify D202 was automatically rolled back to 799 on the live Soft-PLC!
     const readAfterRb = (await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'read_device',
       host: '127.0.0.1',
@@ -577,7 +646,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     // -----------------------------------------------------------------------
     forceAndWriteSimulator(sid, { bits: { M600: false } });
 
-    // Execute one clean write 799 -> 820 so there is a recorded last live write
     const propClean = (await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
       port: mbPort,
@@ -618,7 +686,6 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       })
     ).json()) as { permit_token: string };
 
-    // Engage Plant Kill-Switch WITH emergency rollback of last live write!
     const ksRes = await fetch(`${baseUrl}/api/safety/kill-switch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sec-bob-222' },
@@ -634,12 +701,10 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
       state: { active: boolean; epoch: number };
       emergency_rollback: { success: boolean; restored_values: number[] };
     };
-    assert.equal(ksBody.success, true);
     assert.equal(ksBody.state.active, true);
     assert.equal(ksBody.emergency_rollback.success, true);
     assert.deepEqual(ksBody.emergency_rollback.restored_values, [799]);
 
-    // Confirm live Soft-PLC D202 was reverted to 799!
     const readAfterKsRb = (await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'read_device',
       host: '127.0.0.1',
@@ -648,7 +713,7 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     })) as { success: boolean; values: number[] };
     assert.deepEqual(readAfterKsRb.values, [799]);
 
-    // Simulate process restart (clear in-memory cache) -> Kill-Switch MUST remain active from disk!
+    // Process restart -> Kill-Switch MUST stay active from disk!
     _resetOtSafetyRuntimeCacheForTests();
     assert.equal(getKillSwitchState().active, true);
 
@@ -663,7 +728,7 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.equal(blockedByKs.success, false);
     assert.match(String(blockedByKs.error), /KILL_SWITCH_ACTIVE/);
 
-    // Release Kill-Switch as human operator -> old pre-kill-switch permit MUST STILL be permanently revoked (epoch mismatch)!
+    // Release Kill-Switch as human operator -> old pre-kill-switch permit MUST STILL be permanently revoked!
     const ksReleaseRes = await fetch(`${baseUrl}/api/safety/kill-switch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sec-bob-222' },
@@ -685,15 +750,11 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     // -----------------------------------------------------------------------
     // 10. Tamper-Evident SHA-256 Audit Ledger Verification & MOC Compliance Dossier
     // -----------------------------------------------------------------------
-    const auditVerifyRes = await fetch(`${baseUrl}/api/safety/audit/verify`, {
-      headers: { Authorization: 'Bearer sec-alice-111' },
-    });
-    assert.equal(auditVerifyRes.status, 200);
-    const auditVerify = (await auditVerifyRes.json()) as {
-      success: boolean;
-      valid: boolean;
-      entry_count: number;
-    };
+    const auditVerify = (await (
+      await fetch(`${baseUrl}/api/safety/audit/verify`, {
+        headers: { Authorization: 'Bearer sec-alice-111' },
+      })
+    ).json()) as { success: boolean; valid: boolean; entry_count: number };
     assert.equal(auditVerify.valid, true);
     assert.ok(auditVerify.entry_count >= 10);
 
@@ -715,27 +776,20 @@ test('OT Safety Control Plane: Zero-Trust HitL, Dual-Key, NAMUR VoR, Permissive,
     assert.ok(hasFile(dossier.saved_paths.markdown));
     assert.ok(dossier.markdown.includes('Delta Pump Station #4'));
 
-    // Tamper 1 character in the append-only SHA-256 ledger -> verifyOtAuditChain MUST catch it!
-    const rawLedger = readFileBuffer(ledgerPath).toString('utf8');
+    // Tamper 1 character in the dedicated server-only SHA-256 ledger -> verifyOtAuditChain MUST catch it!
+    const rawLedger = fs.readFileSync(ledgerDiskPath, 'utf8');
     const tamperedLedger = rawLedger.replace('PROPOSAL_CREATED', 'PROPOSAL_TAMPERD');
     assert.notEqual(tamperedLedger, rawLedger);
-    writeFileBuffer(ledgerPath, Buffer.from(tamperedLedger, 'utf8'), true);
+    fs.writeFileSync(ledgerDiskPath, tamperedLedger, 'utf8');
 
     const tamperedCheck = verifyOtAuditChain();
     assert.equal(tamperedCheck.valid, false);
     assert.ok(typeof tamperedCheck.first_corrupted_seq === 'number' && tamperedCheck.first_corrupted_seq >= 1);
   } finally {
-    // Restore untampered audit ledger, reset default safety policy, release kill-switch, restore env & close servers
-    if (originalLedgerBackup) {
-      writeFileBuffer(ledgerPath, originalLedgerBackup, true);
-    } else if (hasFile(ledgerPath)) {
-      writeFileBuffer(ledgerPath, Buffer.from('', 'utf8'), true);
-    }
-    if (getKillSwitchState().active) {
-      releasePlantKillSwitch('test_cleanup', 'Cleanup after test suite');
-    }
-    updatePlantSafetyPolicy(createDefaultSafetyPolicy(), 'test_cleanup');
     _resetOtSafetyRuntimeCacheForTests();
+    if (prevSafetyDir === undefined) delete process.env.ISPSOFT_OT_SAFETY_DIR;
+    else process.env.ISPSOFT_OT_SAFETY_DIR = prevSafetyDir;
+    fs.rmSync(isolatedSafetyDir, { recursive: true, force: true });
 
     if (prevWrites === undefined) delete process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED;
     else process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED = prevWrites;

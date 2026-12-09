@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { readDeviceComments } from './authoring.js';
 import { decodeContainer } from './containers.js';
 import { runDeepStaticProofs } from './formalVerify.js';
@@ -93,10 +95,50 @@ export interface PlantSafetyPolicy {
   };
 }
 
-const SAFETY_DIR = '/workspace/.ot_safety';
-const POLICY_VIRTUAL_PATH = `${SAFETY_DIR}/policy.json`;
-const KILL_SWITCH_VIRTUAL_PATH = `${SAFETY_DIR}/kill_switch.json`;
-const AUDIT_LEDGER_VIRTUAL_PATH = `${SAFETY_DIR}/audit_ledger.ndjson`;
+// Dedicated server-only safety state directory strictly OUTSIDE /workspace
+// so AI agent workspace file tools can NEVER read, overwrite, or delete policy, kill-switch, nonces, or audit ledger.
+export function getOtSafetyStorageDir(): string {
+  const custom = process.env.ISPSOFT_OT_SAFETY_DIR?.trim();
+  return custom ? path.resolve(custom) : path.join(process.cwd(), '.ot_safety_state');
+}
+
+function safetyStatePath(filename: string): string {
+  const dir = getOtSafetyStorageDir();
+  const resolved = path.resolve(dir, filename);
+  if (!resolved.startsWith(dir + path.sep)) {
+    throw new FileTransformError('Invalid safety state filename');
+  }
+  return resolved;
+}
+
+function readSafetyFileText(filename: string): string | null {
+  const full = safetyStatePath(filename);
+  if (!fs.existsSync(full)) return null;
+  return fs.readFileSync(full, 'utf8');
+}
+
+function writeSafetyFileAtomic(filename: string, text: string): void {
+  const full = safetyStatePath(filename);
+  const dir = path.dirname(full);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  try {
+    fs.writeFileSync(tmp, text, 'utf8');
+    fs.renameSync(tmp, full);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore temp cleanup errors
+    }
+    throw err;
+  }
+}
+
+const POLICY_FILENAME = 'policy.json';
+const KILL_SWITCH_FILENAME = 'kill_switch.json';
+const AUDIT_LEDGER_FILENAME = 'audit_ledger.ndjson';
+const CONSUMED_NONCES_FILENAME = 'consumed_nonces.json';
 const GENESIS_HASH = '0'.repeat(64);
 
 const DEFAULT_FORBIDDEN_COMMENT_PATTERNS = [
@@ -139,9 +181,10 @@ let cachedPolicy: PlantSafetyPolicy | null = null;
 
 export function loadPlantSafetyPolicy(): PlantSafetyPolicy {
   if (cachedPolicy) return structuredClone(cachedPolicy);
-  if (hasFile(POLICY_VIRTUAL_PATH)) {
+  const rawText = readSafetyFileText(POLICY_FILENAME);
+  if (rawText !== null) {
     try {
-      const parsed = JSON.parse(readFileBuffer(POLICY_VIRTUAL_PATH).toString('utf8')) as Partial<PlantSafetyPolicy>;
+      const parsed = JSON.parse(rawText) as Partial<PlantSafetyPolicy>;
       const def = createDefaultSafetyPolicy();
       cachedPolicy = {
         ...def,
@@ -182,6 +225,82 @@ export function updatePlantSafetyPolicy(
   updatedBy: string,
 ): PlantSafetyPolicy {
   const cur = loadPlantSafetyPolicy();
+  // Validate numeric_limits rules strictly
+  let validatedLimits = cur.numeric_limits;
+  if (patch.numeric_limits !== undefined) {
+    if (!patch.numeric_limits || typeof patch.numeric_limits !== 'object' || Array.isArray(patch.numeric_limits)) {
+      throw new FileTransformError('numeric_limits must be an object mapping device address -> { min, max, max_delta? }.');
+    }
+    const nextLimits: Record<string, NumericLimitRule> = {};
+    for (const [rawDev, rule] of Object.entries(patch.numeric_limits)) {
+      const dev = rawDev.trim().toUpperCase();
+      if (!dev) throw new FileTransformError('numeric_limits keys must be non-empty device addresses.');
+      if (!rule || typeof rule !== 'object') {
+        throw new FileTransformError(`numeric_limits["${dev}"] must be an object with finite min and max.`);
+      }
+      const minVal = Number(rule.min);
+      const maxVal = Number(rule.max);
+      if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal > maxVal) {
+        throw new FileTransformError(`numeric_limits["${dev}"] has invalid bounds: min (${rule.min}) must be <= max (${rule.max}).`);
+      }
+      if (rule.max_delta !== undefined) {
+        const md = Number(rule.max_delta);
+        if (!Number.isFinite(md) || md < 0) {
+          throw new FileTransformError(`numeric_limits["${dev}"].max_delta must be a finite number >= 0.`);
+        }
+      }
+      nextLimits[dev] = {
+        min: minVal,
+        max: maxVal,
+        ...(rule.max_delta !== undefined ? { max_delta: Number(rule.max_delta) } : {}),
+        ...(rule.unit ? { unit: String(rule.unit) } : {}),
+        ...(rule.description ? { description: String(rule.description) } : {}),
+      };
+    }
+    validatedLimits = nextLimits;
+  }
+
+  // Validate permissive_gate if supplied
+  let validatedPermissive = cur.permissive_gate;
+  if (patch.permissive_gate !== undefined) {
+    if (patch.permissive_gate === null) {
+      validatedPermissive = null;
+    } else if (typeof patch.permissive_gate === 'object') {
+      const dev = String(patch.permissive_gate.device ?? '').trim().toUpperCase();
+      if (!dev) throw new FileTransformError('permissive_gate.device must be a non-empty PLC device address.');
+      if (typeof patch.permissive_gate.expected_value !== 'boolean' && typeof patch.permissive_gate.expected_value !== 'number') {
+        throw new FileTransformError('permissive_gate.expected_value must be a boolean or number.');
+      }
+      validatedPermissive = {
+        device: dev,
+        expected_value: patch.permissive_gate.expected_value,
+        ...(patch.permissive_gate.description ? { description: String(patch.permissive_gate.description) } : {}),
+      };
+    } else {
+      throw new FileTransformError('permissive_gate must be null or { device, expected_value }.');
+    }
+  }
+
+  // Validate watchdog_fault_devices if supplied
+  let validatedWatchdogs = cur.watchdog_fault_devices;
+  if (patch.watchdog_fault_devices !== undefined) {
+    if (!Array.isArray(patch.watchdog_fault_devices)) {
+      throw new FileTransformError('watchdog_fault_devices must be an array.');
+    }
+    validatedWatchdogs = patch.watchdog_fault_devices.map((w, idx) => {
+      const dev = String(w?.device ?? '').trim().toUpperCase();
+      if (!dev) throw new FileTransformError(`watchdog_fault_devices[${idx}].device must be non-empty.`);
+      if (typeof w?.trip_value !== 'boolean' && typeof w?.trip_value !== 'number') {
+        throw new FileTransformError(`watchdog_fault_devices[${idx}].trip_value must be a boolean or number.`);
+      }
+      return {
+        device: dev,
+        trip_value: w.trip_value,
+        ...(w.description ? { description: String(w.description) } : {}),
+      };
+    });
+  }
+
   const next: PlantSafetyPolicy = {
     ...cur,
     ...patch,
@@ -198,20 +317,9 @@ export function updatePlantSafetyPolicy(
           ]),
         ]
       : cur.forbidden_comment_patterns,
-    numeric_limits:
-      patch.numeric_limits && typeof patch.numeric_limits === 'object'
-        ? Object.fromEntries(
-            Object.entries(patch.numeric_limits).map(([k, v]) => [k.trim().toUpperCase(), v]),
-          )
-        : cur.numeric_limits,
-    permissive_gate: patch.permissive_gate === undefined ? cur.permissive_gate : patch.permissive_gate,
-    watchdog_fault_devices: Array.isArray(patch.watchdog_fault_devices)
-      ? patch.watchdog_fault_devices.map((w) => ({
-          device: String(w.device).trim().toUpperCase(),
-          trip_value: w.trip_value,
-          ...(w.description ? { description: String(w.description) } : {}),
-        }))
-      : cur.watchdog_fault_devices,
+    numeric_limits: validatedLimits,
+    permissive_gate: validatedPermissive,
+    watchdog_fault_devices: validatedWatchdogs,
     watchdog_settle_ms:
       typeof patch.watchdog_settle_ms === 'number' && Number.isFinite(patch.watchdog_settle_ms)
         ? Math.max(0, Math.min(5000, Math.round(patch.watchdog_settle_ms)))
@@ -245,7 +353,7 @@ export function updatePlantSafetyPolicy(
     },
   };
   cachedPolicy = next;
-  writeFileBuffer(POLICY_VIRTUAL_PATH, Buffer.from(JSON.stringify(next, null, 2), 'utf8'), true);
+  writeSafetyFileAtomic(POLICY_FILENAME, JSON.stringify(next, null, 2));
   appendOtAuditEvent({
     event_type: 'POLICY_UPDATED',
     actor_type: 'human_engineer',
@@ -278,6 +386,7 @@ export type OtAuditEventType =
   | 'LIVE_WRITE_EXECUTED'
   | 'LIVE_RESTORE_EXECUTED'
   | 'AUTO_ROLLBACK_TRIGGERED'
+  | 'AUTO_ROLLBACK_FAILED'
   | 'EMERGENCY_ROLLBACK_EXECUTED'
   | 'KILL_SWITCH_ENGAGED'
   | 'KILL_SWITCH_RELEASED'
@@ -321,8 +430,8 @@ function computeAuditEntryHash(entryWithoutHash: Omit<OtAuditEntry, 'entry_hash'
 }
 
 function readRawAuditLines(): string[] {
-  if (!hasFile(AUDIT_LEDGER_VIRTUAL_PATH)) return [];
-  const raw = readFileBuffer(AUDIT_LEDGER_VIRTUAL_PATH).toString('utf8');
+  const raw = readSafetyFileText(AUDIT_LEDGER_FILENAME);
+  if (!raw) return [];
   return raw
     .split('\n')
     .map((l) => l.trim())
@@ -363,7 +472,7 @@ export function appendOtAuditEvent(
     entry_hash: computeAuditEntryHash(cleanBase),
   };
   const nextBody = [...existingLines, JSON.stringify(finalized)].join('\n') + '\n';
-  writeFileBuffer(AUDIT_LEDGER_VIRTUAL_PATH, Buffer.from(nextBody, 'utf8'), true);
+  writeSafetyFileAtomic(AUDIT_LEDGER_FILENAME, nextBody);
   return finalized;
 }
 
@@ -389,6 +498,7 @@ export function verifyOtAuditChain(): {
   first_corrupted_seq?: number;
   error?: string;
 } {
+  const ledgerPath = safetyStatePath(AUDIT_LEDGER_FILENAME);
   const lines = readRawAuditLines();
   let expectedPrev = GENESIS_HASH;
   let expectedSeq = 1;
@@ -402,7 +512,7 @@ export function verifyOtAuditChain(): {
         valid: false,
         entry_count: lines.length,
         head_hash: expectedPrev,
-        ledger_path: AUDIT_LEDGER_VIRTUAL_PATH,
+        ledger_path: ledgerPath,
         first_corrupted_seq: expectedSeq,
         error: `Corrupted JSON at ledger line ${i + 1}`,
       };
@@ -413,7 +523,7 @@ export function verifyOtAuditChain(): {
         valid: false,
         entry_count: lines.length,
         head_hash: expectedPrev,
-        ledger_path: AUDIT_LEDGER_VIRTUAL_PATH,
+        ledger_path: ledgerPath,
         first_corrupted_seq: expectedSeq,
         error: `Sequence discontinuity at line ${i + 1}: expected seq ${expectedSeq}, found ${parsed.seq}`,
       };
@@ -424,7 +534,7 @@ export function verifyOtAuditChain(): {
         valid: false,
         entry_count: lines.length,
         head_hash: expectedPrev,
-        ledger_path: AUDIT_LEDGER_VIRTUAL_PATH,
+        ledger_path: ledgerPath,
         first_corrupted_seq: parsed.seq,
         error: `Hash chain break at seq ${parsed.seq}: prev_hash mismatch`,
       };
@@ -437,7 +547,7 @@ export function verifyOtAuditChain(): {
         valid: false,
         entry_count: lines.length,
         head_hash: expectedPrev,
-        ledger_path: AUDIT_LEDGER_VIRTUAL_PATH,
+        ledger_path: ledgerPath,
         first_corrupted_seq: parsed.seq,
         error: `Tampered audit record detected at seq ${parsed.seq}: entry_hash mismatch`,
       };
@@ -451,7 +561,7 @@ export function verifyOtAuditChain(): {
     valid: true,
     entry_count: lines.length,
     head_hash: expectedPrev,
-    ledger_path: AUDIT_LEDGER_VIRTUAL_PATH,
+    ledger_path: ledgerPath,
   };
 }
 
@@ -486,9 +596,10 @@ let cachedKillSwitch: KillSwitchState | null = null;
 
 export function getKillSwitchState(): KillSwitchState {
   if (cachedKillSwitch) return structuredClone(cachedKillSwitch);
-  if (hasFile(KILL_SWITCH_VIRTUAL_PATH)) {
+  const rawText = readSafetyFileText(KILL_SWITCH_FILENAME);
+  if (rawText !== null) {
     try {
-      const parsed = JSON.parse(readFileBuffer(KILL_SWITCH_VIRTUAL_PATH).toString('utf8')) as Partial<KillSwitchState>;
+      const parsed = JSON.parse(rawText) as Partial<KillSwitchState>;
       cachedKillSwitch = {
         active: Boolean(parsed.active),
         epoch: typeof parsed.epoch === 'number' && Number.isFinite(parsed.epoch) ? parsed.epoch : 1,
@@ -524,7 +635,7 @@ export function getKillSwitchState(): KillSwitchState {
 
 function saveKillSwitchState(state: KillSwitchState): void {
   cachedKillSwitch = structuredClone(state);
-  writeFileBuffer(KILL_SWITCH_VIRTUAL_PATH, Buffer.from(JSON.stringify(state, null, 2), 'utf8'), true);
+  writeSafetyFileAtomic(KILL_SWITCH_FILENAME, JSON.stringify(state, null, 2));
 }
 
 export function engagePlantKillSwitch(
@@ -598,6 +709,7 @@ function recordLastLiveWrite(rec: LastLiveWriteRecord): void {
 export interface HumanAuthResult {
   authenticated: boolean;
   engineer_id?: string;
+  credential_fingerprint?: string;
   configured: boolean;
   error?: string;
 }
@@ -609,20 +721,33 @@ function timingSafeMatch(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function parseHumanApproverKeys(): Array<{ engId: string; engSecret: string }> {
+  const multiRaw = (process.env.ISPSOFT_HUMAN_APPROVER_KEYS ?? '').trim();
+  if (!multiRaw) return [];
+  const out: Array<{ engId: string; engSecret: string }> = [];
+  for (const entry of multiRaw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const idx = entry.indexOf(':');
+    if (idx <= 0) continue;
+    const engId = entry.slice(0, idx).trim();
+    const engSecret = entry.slice(idx + 1).trim();
+    if (engId && engSecret) out.push({ engId, engSecret });
+  }
+  return out;
+}
+
 export function isHumanApprovalConfigured(): boolean {
   const single = (process.env.ISPSOFT_HUMAN_APPROVER_SECRET ?? '').trim();
-  const multi = (process.env.ISPSOFT_HUMAN_APPROVER_KEYS ?? '').trim();
-  return single.length > 0 || multi.length > 0;
+  return single.length > 0 || parseHumanApproverKeys().length > 0;
 }
 
 export function authenticateHumanOperator(
   authHeader: string | undefined,
   operatorIdHeader?: string,
 ): HumanAuthResult {
-  const multiRaw = (process.env.ISPSOFT_HUMAN_APPROVER_KEYS ?? '').trim();
+  const namedKeys = parseHumanApproverKeys();
   const singleSecret = (process.env.ISPSOFT_HUMAN_APPROVER_SECRET ?? '').trim();
 
-  if (!multiRaw && !singleSecret) {
+  if (namedKeys.length === 0 && !singleSecret) {
     return {
       authenticated: false,
       configured: false,
@@ -642,19 +767,14 @@ export function authenticateHumanOperator(
   }
 
   // 1. Check named multi-engineer keys first (supports strict Two-Person Dual-Key Sign-Off)
-  if (multiRaw) {
-    const entries = multiRaw
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    for (const entry of entries) {
-      const idx = entry.indexOf(':');
-      if (idx <= 0) continue;
-      const engId = entry.slice(0, idx).trim();
-      const engSecret = entry.slice(idx + 1).trim();
-      if (engId && engSecret && timingSafeMatch(token, engSecret)) {
-        return { authenticated: true, engineer_id: engId, configured: true };
-      }
+  for (const { engId, engSecret } of namedKeys) {
+    if (timingSafeMatch(token, engSecret)) {
+      return {
+        authenticated: true,
+        engineer_id: engId,
+        credential_fingerprint: sha256Hex(`named:${engId}:${engSecret}`),
+        configured: true,
+      };
     }
   }
 
@@ -662,7 +782,12 @@ export function authenticateHumanOperator(
   if (singleSecret && timingSafeMatch(token, singleSecret)) {
     const requestedId = String(operatorIdHeader ?? '').trim();
     const safeId = /^[A-Za-z0-9_.-]{2,48}$/.test(requestedId) ? requestedId : 'senior_engineer';
-    return { authenticated: true, engineer_id: safeId, configured: true };
+    return {
+      authenticated: true,
+      engineer_id: safeId,
+      credential_fingerprint: sha256Hex(`shared:${singleSecret}`),
+      configured: true,
+    };
   }
 
   return {
@@ -687,6 +812,7 @@ export interface PermitClaims {
   v: 1;
   proposal_id: string;
   proposal_hash: string;
+  baseline_hash: string;
   nonce: string;
   target_id: string;
   device: string;
@@ -696,7 +822,45 @@ export interface PermitClaims {
   expires_at: number;
 }
 
-const consumedPermitNonces = new Set<string>();
+// Persistent nonce store (nonce -> expires_at ms) so consumed permits cannot replay across restarts
+let consumedNoncesCache: Map<string, number> | null = null;
+
+function loadConsumedNonces(): Map<string, number> {
+  if (consumedNoncesCache) return consumedNoncesCache;
+  const map = new Map<string, number>();
+  const raw = readSafetyFileText(CONSUMED_NONCES_FILENAME);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, number>;
+      const now = Date.now();
+      for (const [nonce, exp] of Object.entries(parsed)) {
+        if (typeof exp === 'number' && exp > now) {
+          map.set(nonce, exp);
+        }
+      }
+    } catch {
+      // Ignore malformed nonce cache; fresh map starts clean
+    }
+  }
+  consumedNoncesCache = map;
+  return map;
+}
+
+function markNonceConsumed(nonce: string, expiresAtMs: number): void {
+  const map = loadConsumedNonces();
+  const now = Date.now();
+  for (const [k, exp] of map.entries()) {
+    if (exp <= now) map.delete(k);
+  }
+  // Keep at least 1 hour beyond now so short TTLs stay tracked safely
+  map.set(nonce, Math.max(expiresAtMs, now + 60_000));
+  writeSafetyFileAtomic(CONSUMED_NONCES_FILENAME, JSON.stringify(Object.fromEntries(map.entries()), null, 2));
+}
+
+function isNonceConsumed(nonce: string): boolean {
+  const map = loadConsumedNonces();
+  return map.has(nonce);
+}
 
 function signPermitClaims(claims: PermitClaims): string {
   const payloadB64 = Buffer.from(canonicalJson(claims), 'utf8').toString('base64url');
@@ -753,7 +917,7 @@ export function verifyExecutionPermitToken(
   if (Date.now() > claims.expires_at) {
     return { valid: false, code: 'PERMIT_EXPIRED', error: 'Execution permit has expired. Request fresh human approval.' };
   }
-  if (consumedPermitNonces.has(claims.nonce)) {
+  if (isNonceConsumed(claims.nonce)) {
     return { valid: false, code: 'PERMIT_REPLAYED', error: 'Execution permit nonce was already consumed (single-use permits cannot be replayed).' };
   }
   if (claims.target_id !== expectedTargetId || claims.device !== expectedDevice) {
@@ -1127,7 +1291,34 @@ export interface ChangeProposal {
 }
 
 const proposalsStore = new Map<string, ChangeProposal>();
+const proposalCredentialFingerprints = new Map<string, Set<string>>();
 const MAX_PROPOSALS = 500;
+
+function normalizeValuesForDataType(
+  dataType: 'bit' | 'word',
+  rawValues: Array<boolean | number>,
+): Array<boolean | number> {
+  if (!Array.isArray(rawValues) || rawValues.length === 0) {
+    throw new FileTransformError('values must be a non-empty array of booleans or numbers.');
+  }
+  if (dataType === 'bit') {
+    return rawValues.map((v, idx) => {
+      if (typeof v === 'boolean') return v;
+      if (typeof v === 'number' && Number.isFinite(v)) return v !== 0;
+      throw new FileTransformError(`VOR_INVALID_VALUE: Bit value at index ${idx} must be boolean or 0/1.`);
+    });
+  }
+  return rawValues.map((v, idx) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new FileTransformError(`VOR_NON_FINITE_VALUE: Register value at index ${idx} must be a finite number.`);
+    }
+    return v;
+  });
+}
+
+function computeBaselineHash(values: Array<boolean | number>): string {
+  return sha256Hex(canonicalJson(values));
+}
 
 function computeCanonicalProposalHash(input: {
   driver_id: string;
@@ -1202,8 +1393,9 @@ export async function createLiveChangeProposal(
   const policy = loadPlantSafetyPolicy();
   const projectComments = readProjectCommentsSafe(opts.projectPath);
 
-  // 1. Read live baseline from controller via vendor-agnostic driver
+  // 1. Read live baseline from controller via vendor-agnostic driver & canonicalize proposed values
   const baseline = await driver.readDevice(opts.device, opts.values.length);
+  const normalizedValues = normalizeValuesForDataType(baseline.data_type, opts.values);
 
   // 2. Live Controller Permissive Gate Check (e.g., maintenance keyswitch bit)
   if (policy.permissive_gate) {
@@ -1237,7 +1429,7 @@ export async function createLiveChangeProposal(
   const vor = evaluateVorSafetyEnvelope({
     policy,
     device: baseline.device,
-    values: opts.values,
+    values: normalizedValues,
     baselineValues: baseline.values,
     projectComments,
     checkRateLimit: true,
@@ -1265,7 +1457,7 @@ export async function createLiveChangeProposal(
   const twinProof = runShadowTwinPreflight({
     projectPath: opts.projectPath,
     device: baseline.device,
-    values: opts.values,
+    values: normalizedValues,
     baselineValues: baseline.values,
   });
   if (!twinProof.passed) {
@@ -1307,11 +1499,11 @@ export async function createLiveChangeProposal(
     driver_id: driver.driverId,
     target_id: driver.targetId,
     device: baseline.device,
-    proposed_values: opts.values,
+    proposed_values: normalizedValues,
   });
   const now = Date.now();
   const ttlMs = policy.blast_radius.permit_ttl_sec * 1000;
-  const devices = expandDeviceSequence(baseline.device, opts.values.length);
+  const devices = expandDeviceSequence(baseline.device, normalizedValues.length);
 
   const proposal: ChangeProposal = {
     proposal_id: proposalId,
@@ -1330,12 +1522,12 @@ export async function createLiveChangeProposal(
     device: baseline.device,
     data_type: baseline.data_type,
     baseline_values: baseline.values,
-    proposed_values: opts.values,
+    proposed_values: normalizedValues,
     affected_tags: devices.map((d, idx) => ({
       device: d,
       comment: projectComments[d] || '',
       before: baseline.values[idx],
-      after: opts.values[idx],
+      after: normalizedValues[idx],
     })),
     required_approvals: vor.dual_approval_required ? 2 : 1,
     approvals: [],
@@ -1357,7 +1549,7 @@ export async function createLiveChangeProposal(
     details: {
       reason,
       before: baseline.values,
-      after: opts.values,
+      after: normalizedValues,
       required_approvals: proposal.required_approvals,
       shadow_twin_executed: twinProof.executed,
     },
@@ -1387,6 +1579,7 @@ export function approveChangeProposalByHuman(
   proposalId: string,
   engineerId: string,
   note?: string,
+  credentialFingerprint?: string,
 ): {
   proposal: ChangeProposal;
   fully_approved: boolean;
@@ -1408,9 +1601,13 @@ export function approveChangeProposalByHuman(
   if (prop.status !== 'PENDING_APPROVAL') {
     throw new FileTransformError(`Proposal "${proposalId}" cannot be approved from status "${prop.status}".`);
   }
-  if (prop.approvals.some((a) => a.engineer_id === engineerId)) {
+  const seenCreds = proposalCredentialFingerprints.get(prop.proposal_id) ?? new Set<string>();
+  if (
+    prop.approvals.some((a) => a.engineer_id === engineerId) ||
+    (credentialFingerprint && seenCreds.has(credentialFingerprint))
+  ) {
     throw new FileTransformError(
-      `DUAL_APPROVAL_SAME_ENGINEER: Engineer "${engineerId}" has already signed proposal "${proposalId}". Two-person sign-off requires a second distinct authorized engineer.`,
+      `DUAL_APPROVAL_SAME_ENGINEER: Engineer "${engineerId}" (or same credential) has already signed proposal "${proposalId}". Two-person sign-off requires a second distinct authorized engineer with their own credential (ISPSOFT_HUMAN_APPROVER_KEYS).`,
     );
   }
 
@@ -1419,6 +1616,10 @@ export function approveChangeProposalByHuman(
     approved_at: new Date().toISOString(),
     ...(note ? { note: note.trim() } : {}),
   });
+  if (credentialFingerprint) {
+    seenCreds.add(credentialFingerprint);
+    proposalCredentialFingerprints.set(prop.proposal_id, seenCreds);
+  }
 
   appendOtAuditEvent({
     event_type: 'HUMAN_APPROVED',
@@ -1453,6 +1654,7 @@ export function approveChangeProposalByHuman(
     v: 1,
     proposal_id: prop.proposal_id,
     proposal_hash: prop.proposal_hash,
+    baseline_hash: computeBaselineHash(prop.baseline_values),
     nonce,
     target_id: prop.target_id,
     device: prop.device,
@@ -1508,7 +1710,7 @@ export function rejectChangeProposalByHuman(
   prop.rejected_by = engineerId;
   prop.rejection_reason = reason.trim() || 'Rejected by human engineer';
   if (prop.issued_permit_nonce) {
-    consumedPermitNonces.add(prop.issued_permit_nonce);
+    markNonceConsumed(prop.issued_permit_nonce, Date.parse(prop.expires_at) || Date.now() + 300_000);
   }
 
   appendOtAuditEvent({
@@ -1616,19 +1818,39 @@ export async function executeGatedLiveWrite(
     );
   }
 
+  // Fail-fast before hitting PLC network if permit token is empty
+  if (!String(opts.permitToken ?? '').trim()) {
+    appendOtAuditEvent({
+      event_type: 'PERMIT_REJECTED',
+      actor_type: 'safety_gate',
+      actor_id: actorId,
+      target: driver.targetId,
+      device: cleanDevice,
+      outcome: 'BLOCKED',
+      details: { code: 'HUMAN_PERMIT_REQUIRED' },
+    });
+    throw new FileTransformError(
+      'HUMAN_PERMIT_REQUIRED: LIVE_PLC_WRITE_BLOCKED: Self-attested AI writes are prohibited. Submit a change request with ispsoft_propose_live_change, have a human engineer sign it out-of-band via POST /api/safety/proposals/:id/approve, and pass the resulting single-use permit_token.',
+    );
+  }
+
+  // Read fresh live baseline & normalize values to match bit/word canonical representation
+  const preWrite = await driver.readDevice(cleanDevice, opts.values.length);
+  const normalizedValues = normalizeValuesForDataType(preWrite.data_type, opts.values);
+
   // LOCK 3 (Host allowlist already enforced when driver was constructed)
   // LOCK 4: Cryptographic Human Execution Permit Verification
   const canonicalHash = computeCanonicalProposalHash({
     driver_id: driver.driverId,
     target_id: driver.targetId,
-    device: cleanDevice,
-    proposed_values: opts.values,
+    device: preWrite.device,
+    proposed_values: normalizedValues,
   });
   const permitCheck = verifyExecutionPermitToken(
     opts.permitToken ?? '',
     canonicalHash,
     driver.targetId,
-    cleanDevice,
+    preWrite.device,
   );
   if (!permitCheck.valid) {
     appendOtAuditEvent({
@@ -1636,7 +1858,7 @@ export async function executeGatedLiveWrite(
       actor_type: 'safety_gate',
       actor_id: actorId,
       target: driver.targetId,
-      device: cleanDevice,
+      device: preWrite.device,
       payload_hash: canonicalHash,
       outcome: 'BLOCKED',
       details: { code: permitCheck.code, error: permitCheck.error },
@@ -1651,13 +1873,10 @@ export async function executeGatedLiveWrite(
   const projectPath = opts.projectPath ?? proposal?.project_path;
   const projectComments = readProjectCommentsSafe(projectPath);
 
-  // Read fresh live baseline right before wire write
-  const preWrite = await driver.readDevice(cleanDevice, opts.values.length);
-
   const vor = evaluateVorSafetyEnvelope({
     policy,
     device: preWrite.device,
-    values: opts.values,
+    values: normalizedValues,
     baselineValues: preWrite.values,
     projectComments,
     checkRateLimit: true,
@@ -1713,8 +1932,12 @@ export async function executeGatedLiveWrite(
     }
   }
 
-  // LOCK 7: Pre-Write Live Drift Check (Optimistic Lock vs. Human-Reviewed Baseline) + Mandatory Pre-Write Backup
-  if (proposal && !valuesEqual(preWrite.values, proposal.baseline_values)) {
+  // LOCK 7: Stateless Signed Pre-Write Live Drift Check (enforced even across server restarts!) + Mandatory Pre-Write Backup
+  const liveBaselineHash = computeBaselineHash(preWrite.values);
+  const driftDetected =
+    (claims.baseline_hash && liveBaselineHash !== claims.baseline_hash) ||
+    (proposal && !valuesEqual(preWrite.values, proposal.baseline_values));
+  if (driftDetected) {
     appendOtAuditEvent({
       event_type: 'PERMIT_REJECTED',
       actor_type: 'safety_gate',
@@ -1725,12 +1948,12 @@ export async function executeGatedLiveWrite(
       outcome: 'BLOCKED',
       details: {
         code: 'LIVE_BASELINE_DRIFT_DETECTED',
-        reviewed_baseline: proposal.baseline_values,
+        reviewed_baseline: proposal?.baseline_values ?? claims.baseline_hash,
         current_live_values: preWrite.values,
       },
     });
     throw new FileTransformError(
-      `LIVE_BASELINE_DRIFT_DETECTED: Live PLC values at ${preWrite.device} changed since human review (reviewed=${JSON.stringify(proposal.baseline_values)}, live=${JSON.stringify(preWrite.values)}). Re-propose and re-approve against fresh live state.`,
+      `LIVE_BASELINE_DRIFT_DETECTED: Live PLC values at ${preWrite.device} changed since human review (reviewed=${JSON.stringify(proposal?.baseline_values ?? claims.baseline_hash)}, live=${JSON.stringify(preWrite.values)}). Re-propose and re-approve against fresh live state.`,
     );
   }
 
@@ -1756,13 +1979,13 @@ export async function executeGatedLiveWrite(
   };
   writeFileBuffer(backupPath, Buffer.from(JSON.stringify(backupDoc, null, 2), 'utf8'), true);
 
-  // LOCK 8: Atomically Burn Single-Use Nonce -> Execute Write -> Canary Readback -> Watchdog Fault Poll -> Auto-Rollback
-  consumedPermitNonces.add(claims.nonce);
+  // LOCK 8: Atomically Burn Single-Use Nonce (Persisted to Disk!) -> Execute Write -> Canary Readback -> Watchdog Poll -> Auto-Rollback
+  markNonceConsumed(claims.nonce, claims.expires_at);
   recentWriteTimestamps.push(Date.now());
 
-  const written = await driver.writeDevice(preWrite.device, opts.values);
-  const readback = await driver.readDevice(preWrite.device, opts.values.length);
-  const verifiedMatch = valuesEqual(readback.values, opts.values);
+  const written = await driver.writeDevice(preWrite.device, normalizedValues);
+  const readback = await driver.readDevice(preWrite.device, normalizedValues.length);
+  const verifiedMatch = valuesEqual(readback.values, normalizedValues);
 
   // Post-write fault watchdog polling
   const trippedFaults: Array<{
@@ -1796,10 +2019,44 @@ export async function executeGatedLiveWrite(
   // Instant Automatic Rollback on readback mismatch OR watchdog fault trip!
   if (!verifiedMatch || trippedFaults.length > 0) {
     const rollbackReason = !verifiedMatch
-      ? `Canary readback mismatch on ${preWrite.device}: expected ${JSON.stringify(opts.values)}, observed ${JSON.stringify(readback.values)}`
+      ? `Canary readback mismatch on ${preWrite.device}: expected ${JSON.stringify(normalizedValues)}, observed ${JSON.stringify(readback.values)}`
       : `Post-write safety watchdog tripped on [${trippedFaults.map((f) => `${f.device}=${String(f.observed)}`).join(', ')}]`;
 
-    await driver.writeDevice(preWrite.device, preWrite.values);
+    try {
+      await driver.writeDevice(preWrite.device, preWrite.values);
+      const rbVerify = await driver.readDevice(preWrite.device, preWrite.values.length);
+      if (!valuesEqual(rbVerify.values, preWrite.values)) {
+        throw new Error(
+          `Rollback verification mismatch on ${preWrite.device}: expected ${JSON.stringify(preWrite.values)}, read ${JSON.stringify(rbVerify.values)}`,
+        );
+      }
+    } catch (rbErr) {
+      const rbErrMsg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+      engagePlantKillSwitch(
+        'safety_gate',
+        'fail_safe_rollback_guard',
+        `CRITICAL: Auto-rollback failed on ${driver.targetId}/${preWrite.device} (${rbErrMsg}). Plant frozen fail-closed.`,
+      );
+      appendOtAuditEvent({
+        event_type: 'AUTO_ROLLBACK_FAILED',
+        actor_type: 'safety_gate',
+        actor_id: 'watchdog_rollback',
+        target: driver.targetId,
+        device: preWrite.device,
+        proposal_id: claims.proposal_id,
+        payload_hash: canonicalHash,
+        outcome: 'BLOCKED',
+        details: {
+          rollback_reason: rollbackReason,
+          rollback_error: rbErrMsg,
+          backup_path: backupPath,
+        },
+      });
+      throw new FileTransformError(
+        `CRITICAL_ROLLBACK_FAILED: ${rollbackReason}; rollback also failed (${rbErrMsg}). Plant Kill-Switch has been engaged automatically; restore manually from ${backupPath}.`,
+      );
+    }
+
     if (proposal) {
       proposal.status = 'ROLLED_BACK';
       proposal.status_reason = rollbackReason;
@@ -1864,7 +2121,7 @@ export async function executeGatedLiveWrite(
     model: driver.model,
     device: preWrite.device,
     previous_values: preWrite.values,
-    written_values: opts.values,
+    written_values: normalizedValues,
     backup_path: backupPath,
     proposal_id: claims.proposal_id,
   });
@@ -1881,7 +2138,7 @@ export async function executeGatedLiveWrite(
     details: {
       approvers: claims.approvers,
       previous_values: preWrite.values,
-      written_values: opts.values,
+      written_values: normalizedValues,
       readback_values: readback.values,
       backup_path: backupPath,
     },
@@ -2044,7 +2301,8 @@ export function exportMocComplianceDossier(opts?: {
 export function _resetOtSafetyRuntimeCacheForTests(): void {
   cachedPolicy = null;
   cachedKillSwitch = null;
+  consumedNoncesCache = null;
   proposalsStore.clear();
-  consumedPermitNonces.clear();
+  proposalCredentialFingerprints.clear();
   recentWriteTimestamps.length = 0;
 }

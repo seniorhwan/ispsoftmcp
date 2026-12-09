@@ -139,12 +139,17 @@ function scanDiskWorkspace(dir: string, root: string): void {
     } else if (entry.isFile()) {
       const relPosix = path.relative(root, full).split(path.sep).join('/');
       const vKey = `${DEFAULT_WORK_DIR}/${relPosix}`;
-      const stat = fs.statSync(full);
-      if (stat.size <= MAX_FILE_BYTES && files.size < MAX_WORKSPACE_FILES) {
-        const buf = fs.readFileSync(full);
-        const prev = files.get(vKey);
-        cachedTotalBytes += buf.length - (prev ? prev.length : 0);
-        files.set(vKey, buf);
+      try {
+        const stat = fs.statSync(full);
+        if (stat.size <= MAX_FILE_BYTES && files.size < MAX_WORKSPACE_FILES) {
+          const buf = fs.readFileSync(full);
+          const prev = files.get(vKey);
+          cachedTotalBytes += buf.length - (prev ? prev.length : 0);
+          files.set(vKey, buf);
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        throw err;
       }
     }
   }

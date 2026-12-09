@@ -5138,12 +5138,21 @@ export const MCP_TOOLS: McpToolDef[] = [
         timeout_ms: { type: 'integer', minimum: 200, maximum: 15000, default: 3000 },
         device: { type: 'string', description: 'Delta device address (e.g. X0, Y0, M0, D200)' },
         count: { type: 'integer', minimum: 1, maximum: 2000, default: 1 },
-        value: { type: 'number', description: 'Single register/coil value (0/1 for coils)' },
-        values: { type: 'array', items: { type: 'number' } },
-        confirm_live_write: { type: 'boolean', default: false },
+        value: { description: 'Single register or coil value (boolean or 0/1 for coils, number for registers)' },
+        values: { type: 'array', items: { description: 'Boolean or numeric value' } },
+        confirm_live_write: {
+          type: 'boolean',
+          default: false,
+          description: 'DEPRECATED & IGNORED: Self-attested AI confirmation is disabled; pass a human-signed permit_token instead.',
+        },
         permit_token: {
           type: 'string',
           description: 'Single-use HMAC-SHA256 execution permit minted by out-of-band human approval (POST /api/safety/proposals/:id/approve)',
+        },
+        permit_tokens: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'For multi-range restore_snapshot: map of device address (e.g. D200) -> human-signed single-use permit_token',
         },
         ranges: {
           type: 'array',

@@ -1,0 +1,23 @@
+{
+  "captured_at": "2026-12-09T17:59:08.530Z",
+  "reason": "auto_pre_write_backup",
+  "proposal_id": "CR-FB983B5D1F32",
+  "approvers": [
+    "alice",
+    "bob"
+  ],
+  "driver_id": "delta-modbus-tcp",
+  "host": "127.0.0.1",
+  "port": 23168,
+  "unit_id": 1,
+  "model": "ES2",
+  "entries": [
+    {
+      "device": "D202",
+      "data_type": "word",
+      "values": [
+        780
+      ]
+    }
+  ]
+}
