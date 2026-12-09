@@ -1,0 +1,1488 @@
+{
+  "schema": "iec62443-namur-moc-dossier/1.0",
+  "generated_at": "2026-12-09T17:50:41.514Z",
+  "plant_name": "Delta Pump Station #4",
+  "auditor_name": "ISO/IEC 62443 Auditor",
+  "standards_alignment": [
+    "NAMUR NOA NE 178 (Verification of Request / VoR)",
+    "IEC 61511 Clause 8.2.4 (BPCS/SIS Separation & Security Risk Mitigation)",
+    "IEC 62443-3-3 FR 1/FR 2/FR 3/FR 6/FR 7 (Auth, Use Control, Integrity, Tamper-Evident Audit, Resilience)",
+    "NIST SP 800-82 Rev. 3 (ICS Management of Change & Safety Envelopes)"
+  ],
+  "safety_posture": {
+    "success": true,
+    "safety_architecture": "Zero-Trust OT Safety Control Plane (NAMUR NE 178 VoR + IEC 61511 + IEC 62443-3-3 + NIST SP 800-82)",
+    "live_writes_env_enabled": true,
+    "human_approval_configured": true,
+    "effective_live_write_mode": "HUMAN_PERMIT_GATED",
+    "kill_switch": {
+      "active": false,
+      "epoch": 2,
+      "engaged_at": null,
+      "engaged_by": null,
+      "reason": null,
+      "last_live_write": {
+        "timestamp": "2026-12-09T17:50:41.346Z",
+        "target_id": "127.0.0.1:28778/unit:1",
+        "host": "127.0.0.1",
+        "port": 28778,
+        "unit_id": 1,
+        "model": "ES2",
+        "device": "D202",
+        "previous_values": [
+          799
+        ],
+        "written_values": [
+          820
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-50-41-330Z.json",
+        "proposal_id": "CR-65932550B7AE"
+      }
+    },
+    "policy_summary": {
+      "policy_version": "1.0.0",
+      "updated_by": "alice",
+      "forbidden_addresses_count": 1,
+      "numeric_limits_count": 1,
+      "permissive_gate": {
+        "device": "M500",
+        "expected_value": true,
+        "description": "Maintenance Keyswitch"
+      },
+      "watchdog_fault_devices_count": 1,
+      "dual_approval_required": false,
+      "dual_approval_addresses": [],
+      "require_shadow_twin_proof": false,
+      "blast_radius": {
+        "max_points_per_write": 16,
+        "max_writes_per_window": 10,
+        "window_ms": 60000,
+        "permit_ttl_sec": 300
+      }
+    },
+    "proposals_summary": {
+      "total": 0,
+      "pending_approval": 0,
+      "approved": 0,
+      "executed": 0,
+      "rolled_back": 0,
+      "rejected": 0
+    },
+    "audit_chain": {
+      "valid": true,
+      "entry_count": 65,
+      "head_hash": "dbcad9f0853b1cf6e6f68d6f217debc04808d750eb7aaabd88cb175c676126ed",
+      "ledger_path": "/workspace/.ot_safety/audit_ledger.ndjson"
+    }
+  },
+  "active_policy": {
+    "policy_version": "1.0.0",
+    "updated_at": "2026-12-09T17:50:41.144Z",
+    "updated_by": "alice",
+    "forbidden_addresses": [
+      "Y0-Y7"
+    ],
+    "forbidden_comment_patterns": [
+      "estop",
+      "e_stop",
+      "e-stop",
+      "emergency",
+      "safety_relay",
+      "safety_interlock",
+      "light_curtain",
+      "guard_door",
+      "sil_",
+      "sis_"
+    ],
+    "numeric_limits": {
+      "D202": {
+        "min": 500,
+        "max": 1000,
+        "max_delta": 50,
+        "unit": "RPM"
+      }
+    },
+    "permissive_gate": {
+      "device": "M500",
+      "expected_value": true,
+      "description": "Maintenance Keyswitch"
+    },
+    "watchdog_fault_devices": [
+      {
+        "device": "M600",
+        "trip_value": true,
+        "description": "VFD Overcurrent Fault"
+      }
+    ],
+    "watchdog_settle_ms": 10,
+    "dual_approval_required": false,
+    "dual_approval_addresses": [],
+    "require_shadow_twin_proof": false,
+    "blast_radius": {
+      "max_points_per_write": 16,
+      "max_writes_per_window": 10,
+      "window_ms": 60000,
+      "permit_ttl_sec": 300
+    }
+  },
+  "audit_chain_verification": {
+    "valid": true,
+    "entry_count": 65,
+    "head_hash": "dbcad9f0853b1cf6e6f68d6f217debc04808d750eb7aaabd88cb175c676126ed",
+    "ledger_path": "/workspace/.ot_safety/audit_ledger.ndjson"
+  },
+  "change_proposals": [],
+  "recent_audit_events": [
+    {
+      "seq": 1,
+      "timestamp": "2026-12-09T17:48:11.015Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "LIVE_PLC_WRITE_BLOCKED"
+      },
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "entry_hash": "22aaed50b6b0c1c5cf06591b940093ac127c5693a81e0afa37992077f5448d8b"
+    },
+    {
+      "seq": 2,
+      "timestamp": "2026-12-09T17:48:11.018Z",
+      "event_type": "POLICY_UPDATED",
+      "actor_type": "human_engineer",
+      "actor_id": "e2e_test_setup",
+      "outcome": "ALLOWED",
+      "details": {
+        "forbidden_count": 0,
+        "numeric_limit_count": 0,
+        "permissive_gate": null,
+        "watchdog_count": 0,
+        "dual_approval_required": false
+      },
+      "prev_hash": "22aaed50b6b0c1c5cf06591b940093ac127c5693a81e0afa37992077f5448d8b",
+      "entry_hash": "b28bd7d10b66739885ea8894ad60f36944aa912ef707a98facd0d64059864256"
+    },
+    {
+      "seq": 3,
+      "timestamp": "2026-12-09T17:48:11.019Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "payload_hash": "ef0873481d0de708cfc310e82f6559475034ae5134ecf4ca6f8db4ee54b121da",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "HUMAN_PERMIT_REQUIRED",
+        "error": "LIVE_PLC_WRITE_BLOCKED: Self-attested AI writes are prohibited. Submit a change request with ispsoft_propose_live_change, have a human engineer sign it out-of-band via POST /api/safety/proposals/:id/approve, and pass the resulting single-use permit_token."
+      },
+      "prev_hash": "b28bd7d10b66739885ea8894ad60f36944aa912ef707a98facd0d64059864256",
+      "entry_hash": "7a67d505052925a73b0e09f2b04fdab5707b907281f81b8ba81a9a9c9240f9eb"
+    },
+    {
+      "seq": 4,
+      "timestamp": "2026-12-09T17:48:11.047Z",
+      "event_type": "SHADOW_TWIN_PROOF_PASSED",
+      "actor_type": "safety_gate",
+      "actor_id": "shadow_twin_verifier",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "payload_hash": "04515f61ff4a14966c91ed812a53e0a5ff033971ea2f54113bfa6fac3a89f330",
+      "outcome": "ALLOWED",
+      "details": {
+        "project_path": "/workspace/PumpSkid_E2E.isp",
+        "predicted_output_changes": {}
+      },
+      "prev_hash": "7a67d505052925a73b0e09f2b04fdab5707b907281f81b8ba81a9a9c9240f9eb",
+      "entry_hash": "ea53176655ef70cc41f06dd23d069927673a414444d249e34d0f7d2d7f0437cb"
+    },
+    {
+      "seq": 5,
+      "timestamp": "2026-12-09T17:48:11.048Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-0BB8A758D244",
+      "payload_hash": "af8c823726d53230d03c42eb87a4fb19aae4e9e5ad0b46f0e7fea52db21ce334",
+      "outcome": "INFO",
+      "details": {
+        "reason": "E2E pump setpoint tuning after commissioning review",
+        "before": [
+          750
+        ],
+        "after": [
+          912
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": true
+      },
+      "prev_hash": "ea53176655ef70cc41f06dd23d069927673a414444d249e34d0f7d2d7f0437cb",
+      "entry_hash": "87db94011072508459e58ad27a9963fb8eebd4f1a5fd8a098f54e2b52acf896c"
+    },
+    {
+      "seq": 6,
+      "timestamp": "2026-12-09T17:48:11.049Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "lead_controls_eng",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-0BB8A758D244",
+      "payload_hash": "af8c823726d53230d03c42eb87a4fb19aae4e9e5ad0b46f0e7fea52db21ce334",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": "Verified safe"
+      },
+      "prev_hash": "87db94011072508459e58ad27a9963fb8eebd4f1a5fd8a098f54e2b52acf896c",
+      "entry_hash": "ad098085745a70795baff18b315f57d6f3002ead40b163cbe89a051b22977554"
+    },
+    {
+      "seq": 7,
+      "timestamp": "2026-12-09T17:48:11.051Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-0BB8A758D244",
+      "payload_hash": "af8c823726d53230d03c42eb87a4fb19aae4e9e5ad0b46f0e7fea52db21ce334",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "lead_controls_eng"
+        ],
+        "expires_at": "2026-12-09T17:53:11.050Z",
+        "epoch": 1
+      },
+      "prev_hash": "ad098085745a70795baff18b315f57d6f3002ead40b163cbe89a051b22977554",
+      "entry_hash": "95549cc26e167d085b32c4dedbc4da8b421379b1e5741558e203602ff6c98fca"
+    },
+    {
+      "seq": 8,
+      "timestamp": "2026-12-09T17:48:11.114Z",
+      "event_type": "LIVE_WRITE_EXECUTED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-0BB8A758D244",
+      "payload_hash": "af8c823726d53230d03c42eb87a4fb19aae4e9e5ad0b46f0e7fea52db21ce334",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "lead_controls_eng"
+        ],
+        "previous_values": [
+          750
+        ],
+        "written_values": [
+          912
+        ],
+        "readback_values": [
+          912
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-48-11-058Z.json"
+      },
+      "prev_hash": "95549cc26e167d085b32c4dedbc4da8b421379b1e5741558e203602ff6c98fca",
+      "entry_hash": "681a6e3a86cf106f099d45f5f271bd634861463947477ccf3beffef50e61e737"
+    },
+    {
+      "seq": 9,
+      "timestamp": "2026-12-09T17:48:11.154Z",
+      "event_type": "SHADOW_TWIN_PROOF_PASSED",
+      "actor_type": "safety_gate",
+      "actor_id": "shadow_twin_verifier",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "payload_hash": "04515f61ff4a14966c91ed812a53e0a5ff033971ea2f54113bfa6fac3a89f330",
+      "outcome": "ALLOWED",
+      "details": {
+        "project_path": "/workspace/PumpSkid_E2E.isp",
+        "predicted_output_changes": {}
+      },
+      "prev_hash": "681a6e3a86cf106f099d45f5f271bd634861463947477ccf3beffef50e61e737",
+      "entry_hash": "7bc63f7f8c8a413812b77be06fa96d6c3c8ddb2f415120a53e788ff5c1b97793"
+    },
+    {
+      "seq": 10,
+      "timestamp": "2026-12-09T17:48:11.155Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-54639B3DF5AA",
+      "payload_hash": "45d9eaeb677562b1c876728491af84509439d05477cf34e214c9c321e5c1d8b5",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Restore D202 from automatic pre-write backup snapshot",
+        "before": [
+          912
+        ],
+        "after": [
+          750
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": true
+      },
+      "prev_hash": "7bc63f7f8c8a413812b77be06fa96d6c3c8ddb2f415120a53e788ff5c1b97793",
+      "entry_hash": "b179254795d0265a7e50985b2d6c9b39f09da67331479a3239604fc5d8ba834e"
+    },
+    {
+      "seq": 11,
+      "timestamp": "2026-12-09T17:48:11.156Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "lead_controls_eng",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-54639B3DF5AA",
+      "payload_hash": "45d9eaeb677562b1c876728491af84509439d05477cf34e214c9c321e5c1d8b5",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": "Restore approved"
+      },
+      "prev_hash": "b179254795d0265a7e50985b2d6c9b39f09da67331479a3239604fc5d8ba834e",
+      "entry_hash": "aea132febee05b864eeddbf2920bacb05cff5a4b94e0774da5806b23aa8fc73f"
+    },
+    {
+      "seq": 12,
+      "timestamp": "2026-12-09T17:48:11.157Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-54639B3DF5AA",
+      "payload_hash": "45d9eaeb677562b1c876728491af84509439d05477cf34e214c9c321e5c1d8b5",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "lead_controls_eng"
+        ],
+        "expires_at": "2026-12-09T17:53:11.156Z",
+        "epoch": 1
+      },
+      "prev_hash": "aea132febee05b864eeddbf2920bacb05cff5a4b94e0774da5806b23aa8fc73f",
+      "entry_hash": "ae7019908246bbdf3b39b81d9566b3ccf7aa93cdd9db5c3bab0e1d91120b77a3"
+    },
+    {
+      "seq": 13,
+      "timestamp": "2026-12-09T17:48:11.162Z",
+      "event_type": "LIVE_WRITE_EXECUTED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:16130/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-54639B3DF5AA",
+      "payload_hash": "45d9eaeb677562b1c876728491af84509439d05477cf34e214c9c321e5c1d8b5",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "lead_controls_eng"
+        ],
+        "previous_values": [
+          912
+        ],
+        "written_values": [
+          750
+        ],
+        "readback_values": [
+          750
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-48-11-159Z.json"
+      },
+      "prev_hash": "ae7019908246bbdf3b39b81d9566b3ccf7aa93cdd9db5c3bab0e1d91120b77a3",
+      "entry_hash": "5abc405b4a8d43728b84b32c4dcdd76a33976e5784d9f0e757b1457a589c985c"
+    },
+    {
+      "seq": 14,
+      "timestamp": "2026-12-09T17:49:13.544Z",
+      "event_type": "POLICY_UPDATED",
+      "actor_type": "human_engineer",
+      "actor_id": "test_cleanup",
+      "outcome": "ALLOWED",
+      "details": {
+        "forbidden_count": 0,
+        "numeric_limit_count": 0,
+        "permissive_gate": null,
+        "watchdog_count": 0,
+        "dual_approval_required": false
+      },
+      "prev_hash": "5abc405b4a8d43728b84b32c4dcdd76a33976e5784d9f0e757b1457a589c985c",
+      "entry_hash": "3d24ca507501d7c4f3bfb67eab6b419af51e0d67fd13ef63563a759791abb5c7"
+    },
+    {
+      "seq": 15,
+      "timestamp": "2026-12-09T17:50:40.043Z",
+      "event_type": "POLICY_UPDATED",
+      "actor_type": "human_engineer",
+      "actor_id": "test_setup",
+      "outcome": "ALLOWED",
+      "details": {
+        "forbidden_count": 0,
+        "numeric_limit_count": 0,
+        "permissive_gate": null,
+        "watchdog_count": 0,
+        "dual_approval_required": false
+      },
+      "prev_hash": "3d24ca507501d7c4f3bfb67eab6b419af51e0d67fd13ef63563a759791abb5c7",
+      "entry_hash": "523b4401a4e5929e6b5f30311dc9b825c2eb2d29d95761140d06afa64fe4c00b"
+    },
+    {
+      "seq": 16,
+      "timestamp": "2026-12-09T17:50:40.056Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "payload_hash": "197601bc30af55192c314eee66f506d32e55075b401eca2abec8ff65923f8f07",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "HUMAN_PERMIT_REQUIRED",
+        "error": "LIVE_PLC_WRITE_BLOCKED: Self-attested AI writes are prohibited. Submit a change request with ispsoft_propose_live_change, have a human engineer sign it out-of-band via POST /api/safety/proposals/:id/approve, and pass the resulting single-use permit_token."
+      },
+      "prev_hash": "523b4401a4e5929e6b5f30311dc9b825c2eb2d29d95761140d06afa64fe4c00b",
+      "entry_hash": "d8a5757f51a59c36a2f95dba37892acec49188909091ed94b777d15cd8cb2758"
+    },
+    {
+      "seq": 17,
+      "timestamp": "2026-12-09T17:50:40.426Z",
+      "event_type": "SHADOW_TWIN_PROOF_PASSED",
+      "actor_type": "safety_gate",
+      "actor_id": "shadow_twin_verifier",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "payload_hash": "edf9644d27a6a08e9ddb66e7f6ca6c5ef222f11026870f1f4ef2cb77ca1f24e5",
+      "outcome": "ALLOWED",
+      "details": {
+        "project_path": "/workspace/OT_Safety_Test.isp",
+        "predicted_output_changes": {}
+      },
+      "prev_hash": "d8a5757f51a59c36a2f95dba37892acec49188909091ed94b777d15cd8cb2758",
+      "entry_hash": "5d66695739d09ab5e3365eca32c6ee1c2a3c47661c1fc897b6d3f8dc894f2750"
+    },
+    {
+      "seq": 18,
+      "timestamp": "2026-12-09T17:50:40.427Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-E88D5A91F60A",
+      "payload_hash": "f41c26dd3557971b3fa0dabba7376fb1b89ca9f967b32c3902e7c5d97a66c401",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Trim pump speed from 750 to 780 RPM",
+        "before": [
+          750
+        ],
+        "after": [
+          780
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": true
+      },
+      "prev_hash": "5d66695739d09ab5e3365eca32c6ee1c2a3c47661c1fc897b6d3f8dc894f2750",
+      "entry_hash": "f3372c1f3450033106e6132ba7ba8557e3817468bf1f1bc97777a97f0742ba89"
+    },
+    {
+      "seq": 19,
+      "timestamp": "2026-12-09T17:50:40.546Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "chief_eng_sara",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-E88D5A91F60A",
+      "payload_hash": "f41c26dd3557971b3fa0dabba7376fb1b89ca9f967b32c3902e7c5d97a66c401",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": "Checked P&ID and Shadow Twin output"
+      },
+      "prev_hash": "f3372c1f3450033106e6132ba7ba8557e3817468bf1f1bc97777a97f0742ba89",
+      "entry_hash": "e8d6be3881fddd4d2e3515a6287331edfff5256451913152ad928a144b34b2a2"
+    },
+    {
+      "seq": 20,
+      "timestamp": "2026-12-09T17:50:40.548Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-E88D5A91F60A",
+      "payload_hash": "f41c26dd3557971b3fa0dabba7376fb1b89ca9f967b32c3902e7c5d97a66c401",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "chief_eng_sara"
+        ],
+        "expires_at": "2026-12-09T17:55:40.547Z",
+        "epoch": 1
+      },
+      "prev_hash": "e8d6be3881fddd4d2e3515a6287331edfff5256451913152ad928a144b34b2a2",
+      "entry_hash": "9ed21b81e7cb28a061ccec3251418ff2fe990994317af781475503446f02efc6"
+    },
+    {
+      "seq": 21,
+      "timestamp": "2026-12-09T17:50:40.620Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "payload_hash": "f41c26dd3557971b3fa0dabba7376fb1b89ca9f967b32c3902e7c5d97a66c401",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "PERMIT_FORGED",
+        "error": "Execution permit cryptographic signature verification failed."
+      },
+      "prev_hash": "9ed21b81e7cb28a061ccec3251418ff2fe990994317af781475503446f02efc6",
+      "entry_hash": "bea8451e8dbd49042661a182fee1328a76d6647adfba1d8868c5774824b17ab4"
+    },
+    {
+      "seq": 22,
+      "timestamp": "2026-12-09T17:50:40.622Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "payload_hash": "240deda9c213216935144d3c0a8b6a1b54a39042512c5fe0cbd3d642fac32a69",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "PERMIT_PAYLOAD_MISMATCH",
+        "error": "Execution permit hash does not match the requested target, device, or values. Create a new proposal for altered parameters."
+      },
+      "prev_hash": "bea8451e8dbd49042661a182fee1328a76d6647adfba1d8868c5774824b17ab4",
+      "entry_hash": "d87a908009287924da4d3ffd5896e27fd914cf240fed596f3d663f0e60dbf611"
+    },
+    {
+      "seq": 23,
+      "timestamp": "2026-12-09T17:50:40.623Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D203",
+      "payload_hash": "98d22f362955c7b5d299463d7dd4dbbf7fbb36be06ebc422103e9cbc73796cbb",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "PERMIT_SCOPE_MISMATCH",
+        "error": "Execution permit scope mismatch: permit authorizes 127.0.0.1:28778/unit:1/D202, not 127.0.0.1:28778/unit:1/D203."
+      },
+      "prev_hash": "d87a908009287924da4d3ffd5896e27fd914cf240fed596f3d663f0e60dbf611",
+      "entry_hash": "a399b2a14cb1e0f2233f43f74b3521b8f3f68f598aea1fa7baea066f4bc6eaf8"
+    },
+    {
+      "seq": 24,
+      "timestamp": "2026-12-09T17:50:40.640Z",
+      "event_type": "LIVE_WRITE_EXECUTED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-E88D5A91F60A",
+      "payload_hash": "f41c26dd3557971b3fa0dabba7376fb1b89ca9f967b32c3902e7c5d97a66c401",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "chief_eng_sara"
+        ],
+        "previous_values": [
+          750
+        ],
+        "written_values": [
+          780
+        ],
+        "readback_values": [
+          780
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-50-40-628Z.json"
+      },
+      "prev_hash": "a399b2a14cb1e0f2233f43f74b3521b8f3f68f598aea1fa7baea066f4bc6eaf8",
+      "entry_hash": "7cce3e1367c78015c941b0233664dad1ff84c7208de4b652819acc785dd59089"
+    },
+    {
+      "seq": 25,
+      "timestamp": "2026-12-09T17:50:40.645Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "payload_hash": "f41c26dd3557971b3fa0dabba7376fb1b89ca9f967b32c3902e7c5d97a66c401",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "PERMIT_REPLAYED",
+        "error": "Execution permit nonce was already consumed (single-use permits cannot be replayed)."
+      },
+      "prev_hash": "7cce3e1367c78015c941b0233664dad1ff84c7208de4b652819acc785dd59089",
+      "entry_hash": "139c9be606d4ed592de3431ac3dadebef5b93e5b26e08ed84b1a57bbc844dc98"
+    },
+    {
+      "seq": 26,
+      "timestamp": "2026-12-09T17:50:40.715Z",
+      "event_type": "POLICY_UPDATED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "outcome": "ALLOWED",
+      "details": {
+        "forbidden_count": 1,
+        "numeric_limit_count": 1,
+        "permissive_gate": null,
+        "watchdog_count": 0,
+        "dual_approval_required": false
+      },
+      "prev_hash": "139c9be606d4ed592de3431ac3dadebef5b93e5b26e08ed84b1a57bbc844dc98",
+      "entry_hash": "e47d011eae755f7d9d4ce345537358ae1b4967b4f82afb6d32e59dff3a4b9601"
+    },
+    {
+      "seq": 27,
+      "timestamp": "2026-12-09T17:50:40.732Z",
+      "event_type": "SHADOW_TWIN_PROOF_PASSED",
+      "actor_type": "safety_gate",
+      "actor_id": "shadow_twin_verifier",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "payload_hash": "edf9644d27a6a08e9ddb66e7f6ca6c5ef222f11026870f1f4ef2cb77ca1f24e5",
+      "outcome": "ALLOWED",
+      "details": {
+        "project_path": "/workspace/OT_Safety_Test.isp",
+        "predicted_output_changes": {}
+      },
+      "prev_hash": "e47d011eae755f7d9d4ce345537358ae1b4967b4f82afb6d32e59dff3a4b9601",
+      "entry_hash": "b03a0e951cf30155a6b2961a6ce661207350755d8c1e1717391afe5a976d6c4a"
+    },
+    {
+      "seq": 28,
+      "timestamp": "2026-12-09T17:50:40.733Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B788788FAB0",
+      "payload_hash": "b62dcfcaca1377ccf24e462c2869d22fe5c38422702f658825f50973750e31f2",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Dual-key controlled setpoint increment (+10 RPM)",
+        "before": [
+          780
+        ],
+        "after": [
+          790
+        ],
+        "required_approvals": 2,
+        "shadow_twin_executed": true
+      },
+      "prev_hash": "b03a0e951cf30155a6b2961a6ce661207350755d8c1e1717391afe5a976d6c4a",
+      "entry_hash": "66e355f011ccb2b90d9a14aeb5eb239eafd4af359fcfc80d3fff6136bd0c4c27"
+    },
+    {
+      "seq": 29,
+      "timestamp": "2026-12-09T17:50:40.817Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B788788FAB0",
+      "payload_hash": "b62dcfcaca1377ccf24e462c2869d22fe5c38422702f658825f50973750e31f2",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 2,
+        "note": "Alice sign-off 1/2"
+      },
+      "prev_hash": "66e355f011ccb2b90d9a14aeb5eb239eafd4af359fcfc80d3fff6136bd0c4c27",
+      "entry_hash": "5d7243113587201b1edd8c7168586fc64d799974d4f481784f3216a215c7bc8f"
+    },
+    {
+      "seq": 30,
+      "timestamp": "2026-12-09T17:50:40.838Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "bob",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B788788FAB0",
+      "payload_hash": "b62dcfcaca1377ccf24e462c2869d22fe5c38422702f658825f50973750e31f2",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 2,
+        "required_approvals": 2,
+        "note": "Bob counter-signature 2/2"
+      },
+      "prev_hash": "5d7243113587201b1edd8c7168586fc64d799974d4f481784f3216a215c7bc8f",
+      "entry_hash": "38acf79a881e585ce3aea0264dbdd2fe3044eaac64c32bdfec52db5bba5bbb4f"
+    },
+    {
+      "seq": 31,
+      "timestamp": "2026-12-09T17:50:40.839Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B788788FAB0",
+      "payload_hash": "b62dcfcaca1377ccf24e462c2869d22fe5c38422702f658825f50973750e31f2",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice",
+          "bob"
+        ],
+        "expires_at": "2026-12-09T17:55:40.839Z",
+        "epoch": 1
+      },
+      "prev_hash": "38acf79a881e585ce3aea0264dbdd2fe3044eaac64c32bdfec52db5bba5bbb4f",
+      "entry_hash": "39edca9de82ce69f129e7c73a4304f63d226fc50619ec82fa75f635a41ba631a"
+    },
+    {
+      "seq": 32,
+      "timestamp": "2026-12-09T17:50:40.917Z",
+      "event_type": "LIVE_WRITE_EXECUTED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-1B788788FAB0",
+      "payload_hash": "b62dcfcaca1377ccf24e462c2869d22fe5c38422702f658825f50973750e31f2",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice",
+          "bob"
+        ],
+        "previous_values": [
+          780
+        ],
+        "written_values": [
+          790
+        ],
+        "readback_values": [
+          790
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-50-40-845Z.json"
+      },
+      "prev_hash": "39edca9de82ce69f129e7c73a4304f63d226fc50619ec82fa75f635a41ba631a",
+      "entry_hash": "ec97a2ef6acdcd7d8409c7bc4d1a4a8af79e7526f5b79900f6101d69804a985a"
+    },
+    {
+      "seq": 33,
+      "timestamp": "2026-12-09T17:50:40.920Z",
+      "event_type": "VOR_POLICY_BLOCKED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "X0",
+      "outcome": "BLOCKED",
+      "details": {
+        "violations": [
+          {
+            "code": "VOR_FORBIDDEN_PHYSICAL_INPUT",
+            "device": "X0",
+            "message": "Unconditional safety block: physical input address \"X0\" cannot be written over the network."
+          }
+        ]
+      },
+      "prev_hash": "ec97a2ef6acdcd7d8409c7bc4d1a4a8af79e7526f5b79900f6101d69804a985a",
+      "entry_hash": "f1984075e8208fb3da776950508880192299abc89d0539a5e8cb8bf40deef80f"
+    },
+    {
+      "seq": 34,
+      "timestamp": "2026-12-09T17:50:40.924Z",
+      "event_type": "VOR_POLICY_BLOCKED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "Y0",
+      "outcome": "BLOCKED",
+      "details": {
+        "violations": [
+          {
+            "code": "VOR_FORBIDDEN_SAFETY_ZONE",
+            "device": "Y0",
+            "message": "Address \"Y0\" is locked in the plant Safety/SIS Forbidden Zone policy and cannot be modified by AI-assisted workflows."
+          }
+        ]
+      },
+      "prev_hash": "f1984075e8208fb3da776950508880192299abc89d0539a5e8cb8bf40deef80f",
+      "entry_hash": "220a205a970bb60d93d40f7259e10d3819ed00c1e97815f419229b46b0320ae5"
+    },
+    {
+      "seq": 35,
+      "timestamp": "2026-12-09T17:50:40.927Z",
+      "event_type": "VOR_POLICY_BLOCKED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "M10",
+      "outcome": "BLOCKED",
+      "details": {
+        "violations": [
+          {
+            "code": "VOR_SAFETY_TAG_BLOCKED",
+            "device": "M10",
+            "message": "Device \"M10\" (\"EStop_Safety_Relay_Latch\") matches protected safety/interlock pattern \"estop\" and is blocked under IEC 61511 BPCS/SIS separation."
+          }
+        ]
+      },
+      "prev_hash": "220a205a970bb60d93d40f7259e10d3819ed00c1e97815f419229b46b0320ae5",
+      "entry_hash": "7c7dd365c540ecf2543e4b05a12bbd4fbff11793f39bdd77ff12326dce88e5ed"
+    },
+    {
+      "seq": 36,
+      "timestamp": "2026-12-09T17:50:40.929Z",
+      "event_type": "VOR_POLICY_BLOCKED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "outcome": "BLOCKED",
+      "details": {
+        "violations": [
+          {
+            "code": "VOR_NUMERIC_CLAMP_VIOLATION",
+            "device": "D202",
+            "message": "Proposed value 32767 RPM for \"D202\" violates plant engineering envelope [500, 1000]."
+          },
+          {
+            "code": "VOR_SLEW_RATE_VIOLATION",
+            "device": "D202",
+            "message": "Proposed change on \"D202\" (790 -> 32767, delta 31977) exceeds maximum allowed step delta (50)."
+          }
+        ]
+      },
+      "prev_hash": "7c7dd365c540ecf2543e4b05a12bbd4fbff11793f39bdd77ff12326dce88e5ed",
+      "entry_hash": "b505238a13f0d726c5505ddd05c0e285e9636d85b9a7dc3703d04bc7eabef1b6"
+    },
+    {
+      "seq": 37,
+      "timestamp": "2026-12-09T17:50:40.931Z",
+      "event_type": "VOR_POLICY_BLOCKED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "outcome": "BLOCKED",
+      "details": {
+        "violations": [
+          {
+            "code": "VOR_SLEW_RATE_VIOLATION",
+            "device": "D202",
+            "message": "Proposed change on \"D202\" (790 -> 900, delta 110) exceeds maximum allowed step delta (50)."
+          }
+        ]
+      },
+      "prev_hash": "b505238a13f0d726c5505ddd05c0e285e9636d85b9a7dc3703d04bc7eabef1b6",
+      "entry_hash": "e96efedc85e84204cb70c60f2658f3f68e4dc22f4419e47925ea60e52175644a"
+    },
+    {
+      "seq": 38,
+      "timestamp": "2026-12-09T17:50:40.936Z",
+      "event_type": "POLICY_UPDATED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "outcome": "ALLOWED",
+      "details": {
+        "forbidden_count": 1,
+        "numeric_limit_count": 1,
+        "permissive_gate": "M500",
+        "watchdog_count": 0,
+        "dual_approval_required": false
+      },
+      "prev_hash": "e96efedc85e84204cb70c60f2658f3f68e4dc22f4419e47925ea60e52175644a",
+      "entry_hash": "6d322deea0a3616da6fc17fff55f77270779adced7db0800f019c40853521450"
+    },
+    {
+      "seq": 39,
+      "timestamp": "2026-12-09T17:50:40.949Z",
+      "event_type": "VOR_POLICY_BLOCKED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "LIVE_PERMISSIVE_NOT_MET",
+        "permissive_device": "M500",
+        "expected": true,
+        "actual": false
+      },
+      "prev_hash": "6d322deea0a3616da6fc17fff55f77270779adced7db0800f019c40853521450",
+      "entry_hash": "10d8f1f3fd6b8dc893647dc3b033267d4010f7dada75b6d07f8b9d55dde3ccd7"
+    },
+    {
+      "seq": 40,
+      "timestamp": "2026-12-09T17:50:40.954Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-8AAC9D2F78CB",
+      "payload_hash": "d56238d55662eab7c58b9a1afb21b3959100f20cabda363c6865fd7c60eaecc2",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Write with keyswitch ON",
+        "before": [
+          790
+        ],
+        "after": [
+          795
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": false
+      },
+      "prev_hash": "10d8f1f3fd6b8dc893647dc3b033267d4010f7dada75b6d07f8b9d55dde3ccd7",
+      "entry_hash": "1164ef3d4ded6bab4b5c2045338d28226ed4ef44386e07ec2f5dc09d734a4f5a"
+    },
+    {
+      "seq": 41,
+      "timestamp": "2026-12-09T17:50:41.017Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-8AAC9D2F78CB",
+      "payload_hash": "d56238d55662eab7c58b9a1afb21b3959100f20cabda363c6865fd7c60eaecc2",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": ""
+      },
+      "prev_hash": "1164ef3d4ded6bab4b5c2045338d28226ed4ef44386e07ec2f5dc09d734a4f5a",
+      "entry_hash": "e6d7353f728990ebf284b1f3663286b08e651beab7a74cf3b11f30abbab6e2b0"
+    },
+    {
+      "seq": 42,
+      "timestamp": "2026-12-09T17:50:41.018Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-8AAC9D2F78CB",
+      "payload_hash": "d56238d55662eab7c58b9a1afb21b3959100f20cabda363c6865fd7c60eaecc2",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice"
+        ],
+        "expires_at": "2026-12-09T17:55:41.017Z",
+        "epoch": 1
+      },
+      "prev_hash": "e6d7353f728990ebf284b1f3663286b08e651beab7a74cf3b11f30abbab6e2b0",
+      "entry_hash": "d903a893fe9f34687cb3519d2670c1fead444a20de3f3a4f4cd1f0c0398f6f84"
+    },
+    {
+      "seq": 43,
+      "timestamp": "2026-12-09T17:50:41.025Z",
+      "event_type": "VOR_POLICY_BLOCKED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-8AAC9D2F78CB",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "LIVE_PERMISSIVE_NOT_MET",
+        "permissive_device": "M500",
+        "expected": true,
+        "actual": false
+      },
+      "prev_hash": "d903a893fe9f34687cb3519d2670c1fead444a20de3f3a4f4cd1f0c0398f6f84",
+      "entry_hash": "69fccbaec4125ebeb73fccd8b960af6059be6d734f737b6e0da037973d97adf9"
+    },
+    {
+      "seq": 44,
+      "timestamp": "2026-12-09T17:50:41.046Z",
+      "event_type": "LIVE_WRITE_EXECUTED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-8AAC9D2F78CB",
+      "payload_hash": "d56238d55662eab7c58b9a1afb21b3959100f20cabda363c6865fd7c60eaecc2",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice"
+        ],
+        "previous_values": [
+          790
+        ],
+        "written_values": [
+          795
+        ],
+        "readback_values": [
+          795
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-50-41-033Z.json"
+      },
+      "prev_hash": "69fccbaec4125ebeb73fccd8b960af6059be6d734f737b6e0da037973d97adf9",
+      "entry_hash": "836d1352995b6bdf7f82ff88a13c4d2fbeeec96fb207a7f895429ee7c188ffad"
+    },
+    {
+      "seq": 45,
+      "timestamp": "2026-12-09T17:50:41.118Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-7CF7468579DB",
+      "payload_hash": "1db9995200e91f9f6ee7327cefa22c62b7aaf2c9511e097e293e2d62d4b54582",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Adjust D202 from 795 to 805",
+        "before": [
+          795
+        ],
+        "after": [
+          805
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": false
+      },
+      "prev_hash": "836d1352995b6bdf7f82ff88a13c4d2fbeeec96fb207a7f895429ee7c188ffad",
+      "entry_hash": "81f52de7447ce9ebe3554756465226a0d4857a7d4ad6ae2bd5c1f17e8f04e270"
+    },
+    {
+      "seq": 46,
+      "timestamp": "2026-12-09T17:50:41.123Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-7CF7468579DB",
+      "payload_hash": "1db9995200e91f9f6ee7327cefa22c62b7aaf2c9511e097e293e2d62d4b54582",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": ""
+      },
+      "prev_hash": "81f52de7447ce9ebe3554756465226a0d4857a7d4ad6ae2bd5c1f17e8f04e270",
+      "entry_hash": "2322fba2a5ea1ee4471bbd9f8eb8a9bfa2cb047b69aa5160fdd4adbe9a300844"
+    },
+    {
+      "seq": 47,
+      "timestamp": "2026-12-09T17:50:41.125Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-7CF7468579DB",
+      "payload_hash": "1db9995200e91f9f6ee7327cefa22c62b7aaf2c9511e097e293e2d62d4b54582",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice"
+        ],
+        "expires_at": "2026-12-09T17:55:41.125Z",
+        "epoch": 1
+      },
+      "prev_hash": "2322fba2a5ea1ee4471bbd9f8eb8a9bfa2cb047b69aa5160fdd4adbe9a300844",
+      "entry_hash": "efdfb8a7978f5cd561f22ee3229516d40d243ed83f9a3ba5eadcfda8583c55e1"
+    },
+    {
+      "seq": 48,
+      "timestamp": "2026-12-09T17:50:41.134Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-7CF7468579DB",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "LIVE_BASELINE_DRIFT_DETECTED",
+        "reviewed_baseline": [
+          795
+        ],
+        "current_live_values": [
+          799
+        ]
+      },
+      "prev_hash": "efdfb8a7978f5cd561f22ee3229516d40d243ed83f9a3ba5eadcfda8583c55e1",
+      "entry_hash": "51ea0886310a4c90319a88d4dfe7d8af02b5a2e3feb9252bc76766e4b6f71584"
+    },
+    {
+      "seq": 49,
+      "timestamp": "2026-12-09T17:50:41.147Z",
+      "event_type": "POLICY_UPDATED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "outcome": "ALLOWED",
+      "details": {
+        "forbidden_count": 1,
+        "numeric_limit_count": 1,
+        "permissive_gate": "M500",
+        "watchdog_count": 1,
+        "dual_approval_required": false
+      },
+      "prev_hash": "51ea0886310a4c90319a88d4dfe7d8af02b5a2e3feb9252bc76766e4b6f71584",
+      "entry_hash": "6ba3600f1446986a4dce7991c96dd6810d62829382aaf9aa37990e16ff862902"
+    },
+    {
+      "seq": 50,
+      "timestamp": "2026-12-09T17:50:41.218Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-6B3B647F75C7",
+      "payload_hash": "f62895afef8dd90aa44ba7e1b97e65b29988d9957d98b68f70d39c9819787240",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Test watchdog rollback protection",
+        "before": [
+          799
+        ],
+        "after": [
+          810
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": false
+      },
+      "prev_hash": "6ba3600f1446986a4dce7991c96dd6810d62829382aaf9aa37990e16ff862902",
+      "entry_hash": "534d7d065ec57616ffefc1d8036b4277c1038a2a3dbc4a4046e8d123c5f558ad"
+    },
+    {
+      "seq": 51,
+      "timestamp": "2026-12-09T17:50:41.222Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-6B3B647F75C7",
+      "payload_hash": "f62895afef8dd90aa44ba7e1b97e65b29988d9957d98b68f70d39c9819787240",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": ""
+      },
+      "prev_hash": "534d7d065ec57616ffefc1d8036b4277c1038a2a3dbc4a4046e8d123c5f558ad",
+      "entry_hash": "72e195a524746ce54f4ef2e65c4161fe7457380f365ffa102aceb781e3ed8dd1"
+    },
+    {
+      "seq": 52,
+      "timestamp": "2026-12-09T17:50:41.223Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-6B3B647F75C7",
+      "payload_hash": "f62895afef8dd90aa44ba7e1b97e65b29988d9957d98b68f70d39c9819787240",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice"
+        ],
+        "expires_at": "2026-12-09T17:55:41.223Z",
+        "epoch": 1
+      },
+      "prev_hash": "72e195a524746ce54f4ef2e65c4161fe7457380f365ffa102aceb781e3ed8dd1",
+      "entry_hash": "f598109414ebf20e8e6a84931c0f774ebb2c8cf74f6b5d4044275c42fd7f2929"
+    },
+    {
+      "seq": 53,
+      "timestamp": "2026-12-09T17:50:41.316Z",
+      "event_type": "AUTO_ROLLBACK_TRIGGERED",
+      "actor_type": "safety_gate",
+      "actor_id": "watchdog_rollback",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-6B3B647F75C7",
+      "payload_hash": "f62895afef8dd90aa44ba7e1b97e65b29988d9957d98b68f70d39c9819787240",
+      "outcome": "ROLLED_BACK",
+      "details": {
+        "rollback_reason": "Post-write safety watchdog tripped on [M600=true]",
+        "restored_values": [
+          799
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-50-41-238Z.json",
+        "tripped_faults": [
+          {
+            "device": "M600",
+            "observed": true,
+            "trip_value": true,
+            "description": "VFD Overcurrent Fault"
+          }
+        ]
+      },
+      "prev_hash": "f598109414ebf20e8e6a84931c0f774ebb2c8cf74f6b5d4044275c42fd7f2929",
+      "entry_hash": "6cb9cbf5a0debcd09f20e168e52356d149212ae2102b49dbfb909dc88c0f5e0a"
+    },
+    {
+      "seq": 54,
+      "timestamp": "2026-12-09T17:50:41.321Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-65932550B7AE",
+      "payload_hash": "5e689ad2d56f000e70edbc1a7b8108bc5ea81a2c8103cbc06651ecc9f6844b14",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Clean write before kill-switch drill",
+        "before": [
+          799
+        ],
+        "after": [
+          820
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": false
+      },
+      "prev_hash": "6cb9cbf5a0debcd09f20e168e52356d149212ae2102b49dbfb909dc88c0f5e0a",
+      "entry_hash": "f086189ff03c75cbaee8c643862734dbfc46f90d6e27f7cd582be2acd0184a92"
+    },
+    {
+      "seq": 55,
+      "timestamp": "2026-12-09T17:50:41.324Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-65932550B7AE",
+      "payload_hash": "5e689ad2d56f000e70edbc1a7b8108bc5ea81a2c8103cbc06651ecc9f6844b14",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": ""
+      },
+      "prev_hash": "f086189ff03c75cbaee8c643862734dbfc46f90d6e27f7cd582be2acd0184a92",
+      "entry_hash": "39087203c3a0e0be70a9ce947b76d00e169754ec1f8a4d91c86049706e703f7f"
+    },
+    {
+      "seq": 56,
+      "timestamp": "2026-12-09T17:50:41.324Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-65932550B7AE",
+      "payload_hash": "5e689ad2d56f000e70edbc1a7b8108bc5ea81a2c8103cbc06651ecc9f6844b14",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice"
+        ],
+        "expires_at": "2026-12-09T17:55:41.324Z",
+        "epoch": 1
+      },
+      "prev_hash": "39087203c3a0e0be70a9ce947b76d00e169754ec1f8a4d91c86049706e703f7f",
+      "entry_hash": "0cada1b80fdf18d29cc5060bbafa491dd716e7a59e0f79cf74f78104387f9c16"
+    },
+    {
+      "seq": 57,
+      "timestamp": "2026-12-09T17:50:41.346Z",
+      "event_type": "LIVE_WRITE_EXECUTED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-65932550B7AE",
+      "payload_hash": "5e689ad2d56f000e70edbc1a7b8108bc5ea81a2c8103cbc06651ecc9f6844b14",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice"
+        ],
+        "previous_values": [
+          799
+        ],
+        "written_values": [
+          820
+        ],
+        "readback_values": [
+          820
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-50-41-330Z.json"
+      },
+      "prev_hash": "0cada1b80fdf18d29cc5060bbafa491dd716e7a59e0f79cf74f78104387f9c16",
+      "entry_hash": "a5fe0f837703fdfc00dd27863d1b728e70f2470f2a735d6956863973a214cf96"
+    },
+    {
+      "seq": 58,
+      "timestamp": "2026-12-09T17:50:41.353Z",
+      "event_type": "PROPOSAL_CREATED",
+      "actor_type": "ai_agent",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-9B8FC7EFA628",
+      "payload_hash": "f6aadb4958880080463eacd416a2ac17d35fb356ae7cc5ef486d912b06add33b",
+      "outcome": "INFO",
+      "details": {
+        "reason": "Pending write that must be revoked by kill-switch",
+        "before": [
+          820
+        ],
+        "after": [
+          830
+        ],
+        "required_approvals": 1,
+        "shadow_twin_executed": false
+      },
+      "prev_hash": "a5fe0f837703fdfc00dd27863d1b728e70f2470f2a735d6956863973a214cf96",
+      "entry_hash": "ae5c570b5870dd46eb7ae7ba1bcaf227c1888312ef6e153b4fa70aa2d301404b"
+    },
+    {
+      "seq": 59,
+      "timestamp": "2026-12-09T17:50:41.356Z",
+      "event_type": "HUMAN_APPROVED",
+      "actor_type": "human_engineer",
+      "actor_id": "alice",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-9B8FC7EFA628",
+      "payload_hash": "f6aadb4958880080463eacd416a2ac17d35fb356ae7cc5ef486d912b06add33b",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvals_collected": 1,
+        "required_approvals": 1,
+        "note": ""
+      },
+      "prev_hash": "ae5c570b5870dd46eb7ae7ba1bcaf227c1888312ef6e153b4fa70aa2d301404b",
+      "entry_hash": "cf830a864ecd120af9b4d236138c45dd59cdb3ded421b89b1a54ece92bec3217"
+    },
+    {
+      "seq": 60,
+      "timestamp": "2026-12-09T17:50:41.358Z",
+      "event_type": "PERMIT_ISSUED",
+      "actor_type": "safety_gate",
+      "actor_id": "permit_authority",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-9B8FC7EFA628",
+      "payload_hash": "f6aadb4958880080463eacd416a2ac17d35fb356ae7cc5ef486d912b06add33b",
+      "outcome": "ALLOWED",
+      "details": {
+        "approvers": [
+          "alice"
+        ],
+        "expires_at": "2026-12-09T17:55:41.357Z",
+        "epoch": 1
+      },
+      "prev_hash": "cf830a864ecd120af9b4d236138c45dd59cdb3ded421b89b1a54ece92bec3217",
+      "entry_hash": "d921936984ae29ca62756cccdd7c810b593cce0fb90b18b722d66feacb5ab616"
+    },
+    {
+      "seq": 61,
+      "timestamp": "2026-12-09T17:50:41.364Z",
+      "event_type": "KILL_SWITCH_ENGAGED",
+      "actor_type": "human_engineer",
+      "actor_id": "bob",
+      "outcome": "BLOCKED",
+      "details": {
+        "epoch": 2,
+        "reason": "Operator pressed Plant E-Stop Drill",
+        "revoked_proposals": 2
+      },
+      "prev_hash": "d921936984ae29ca62756cccdd7c810b593cce0fb90b18b722d66feacb5ab616",
+      "entry_hash": "d7d28ace84ba81daab6c4de3eb4203a751315243f89960b69cb546ddcfffd75e"
+    },
+    {
+      "seq": 62,
+      "timestamp": "2026-12-09T17:50:41.416Z",
+      "event_type": "EMERGENCY_ROLLBACK_EXECUTED",
+      "actor_type": "human_engineer",
+      "actor_id": "bob",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "proposal_id": "CR-65932550B7AE",
+      "outcome": "ROLLED_BACK",
+      "details": {
+        "reason": "Operator pressed Plant E-Stop Drill",
+        "restored_values": [
+          799
+        ],
+        "readback_values": [
+          799
+        ],
+        "backup_path": "/workspace/backups/ot_prewrite_D202_2026-12-09T17-50-41-330Z.json"
+      },
+      "prev_hash": "d7d28ace84ba81daab6c4de3eb4203a751315243f89960b69cb546ddcfffd75e",
+      "entry_hash": "b50484461f2030ab99b55afff6bf016b37ed11bd133d0b127c92194c2eb098c6"
+    },
+    {
+      "seq": 63,
+      "timestamp": "2026-12-09T17:50:41.425Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "KILL_SWITCH_ACTIVE",
+        "reason": "Operator pressed Plant E-Stop Drill"
+      },
+      "prev_hash": "b50484461f2030ab99b55afff6bf016b37ed11bd133d0b127c92194c2eb098c6",
+      "entry_hash": "3ab153adb9913bf5b6a56148f8f0641eaccf7d1dfb9ab17cdeff47708b1b977b"
+    },
+    {
+      "seq": 64,
+      "timestamp": "2026-12-09T17:50:41.431Z",
+      "event_type": "KILL_SWITCH_RELEASED",
+      "actor_type": "human_engineer",
+      "actor_id": "bob",
+      "outcome": "ALLOWED",
+      "details": {
+        "epoch": 2,
+        "reason": "Drill complete, line cleared"
+      },
+      "prev_hash": "3ab153adb9913bf5b6a56148f8f0641eaccf7d1dfb9ab17cdeff47708b1b977b",
+      "entry_hash": "386eaf90eca00bcde06938917e06bae5bb49760163bb2081479c21261b148969"
+    },
+    {
+      "seq": 65,
+      "timestamp": "2026-12-09T17:50:41.435Z",
+      "event_type": "PERMIT_REJECTED",
+      "actor_type": "safety_gate",
+      "actor_id": "mcp_agent",
+      "target": "127.0.0.1:28778/unit:1",
+      "device": "D202",
+      "payload_hash": "f6aadb4958880080463eacd416a2ac17d35fb356ae7cc5ef486d912b06add33b",
+      "outcome": "BLOCKED",
+      "details": {
+        "code": "PERMIT_REVOKED",
+        "error": "Execution permit was revoked by a Plant Kill-Switch event (permit epoch 1 != current epoch 2)."
+      },
+      "prev_hash": "386eaf90eca00bcde06938917e06bae5bb49760163bb2081479c21261b148969",
+      "entry_hash": "dbcad9f0853b1cf6e6f68d6f217debc04808d750eb7aaabd88cb175c676126ed"
+    }
+  ],
+  "dossier_sha256": "e7bd99c4900aa46277b69c92f48658338a946d9d0353c6f9bffa22e5764c0538"
+}

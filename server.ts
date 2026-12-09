@@ -18,7 +18,26 @@ import {
   mcpSessions,
   pruneMcpSessions,
 } from './src/ispsoft/mcpServer.js';
-import { shutdownAllModbusTcpServers } from './src/ispsoft/modbusTcp.js';
+import {
+  executeEmergencyRollbackLastWrite,
+  shutdownAllModbusTcpServers,
+} from './src/ispsoft/modbusTcp.js';
+import {
+  PlantSafetyPolicy,
+  approveChangeProposalByHuman,
+  authenticateHumanOperator,
+  engagePlantKillSwitch,
+  exportMocComplianceDossier,
+  getChangeProposal,
+  getOtSafetyStatusSnapshot,
+  listChangeProposals,
+  listOtAuditEntries,
+  loadPlantSafetyPolicy,
+  rejectChangeProposalByHuman,
+  releasePlantKillSwitch,
+  updatePlantSafetyPolicy,
+  verifyOtAuditChain,
+} from './src/ispsoft/otSafetyControlPlane.js';
 import { subscribeSimEvents } from './src/ispsoft/simEvents.js';
 import {
   listSimulatorSessions,
@@ -59,11 +78,20 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Request-Id', reqId);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  const isSafetyAdminPath = req.path.startsWith('/api/safety');
+  if (!isSafetyAdminPath) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else {
+    const allowedOrigin = (process.env.ISPSOFT_SAFETY_ADMIN_ORIGIN ?? '').trim();
+    if (allowedOrigin && req.headers.origin === allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Idempotency-Key, X-Request-Id, X-MCP-Tool-Mode, X-MCP-Toolsets, X-MCP-Compact, X-MCP-Max-Tokens, X-MCP-Structured-Content',
+    'Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Idempotency-Key, X-Request-Id, X-Operator-Id, X-MCP-Tool-Mode, X-MCP-Toolsets, X-MCP-Compact, X-MCP-Max-Tokens, X-MCP-Structured-Content',
   );
   res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version, X-Request-Id');
   res.setHeader('Cache-Control', 'no-store');
@@ -75,7 +103,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 // Optional Bearer authentication guard when ISPSOFT_MCP_AUTH_TOKEN is configured
+// Note: /api/safety/* uses its own dedicated out-of-band human operator credential (never shared with AI agents!)
 app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith('/api/safety')) {
+    next();
+    return;
+  }
   const token = process.env.ISPSOFT_MCP_AUTH_TOKEN?.trim();
   if (!token) {
     next();
@@ -239,6 +272,11 @@ function buildServerManifest(req: Request) {
       metrics: '/api/metrics',
       tools: '/api/tools',
       error_schema: '/api/schemas/error',
+      safety_status: '/api/safety/status',
+      safety_proposals: '/api/safety/proposals',
+      safety_kill_switch: '/api/safety/kill-switch',
+      safety_policy: '/api/safety/policy',
+      safety_audit_verify: '/api/safety/audit/verify',
     },
     client_configs: {
       vscode_mcp_json: {
@@ -742,6 +780,172 @@ app.get('/api/sim/events', (req: Request, res: Response) => {
   req.on('close', cleanup);
   res.on('close', cleanup);
   res.on('error', cleanup);
+});
+
+// ===========================================================================
+// Out-of-Band Human Controls Engineer Safety Control Plane (/api/safety/*)
+// Strictly isolated from AI agent MCP tools & ISPSOFT_MCP_AUTH_TOKEN
+// ===========================================================================
+
+function requireHumanOperatorAuth(req: Request, res: Response, next: NextFunction): void {
+  const operatorHeader = typeof req.headers['x-operator-id'] === 'string' ? req.headers['x-operator-id'] : undefined;
+  const auth = authenticateHumanOperator(req.headers.authorization, operatorHeader);
+  if (!auth.authenticated) {
+    const status = auth.configured ? 401 : 503;
+    const reqId = String(res.locals.requestId ?? '');
+    const msg = auth.error ?? 'Unauthorized human operator request';
+    const detail = buildStandardizedError({
+      error_code: 'AUTH_UNAUTHORIZED',
+      domain: 'AUTH',
+      severity: 'ERROR',
+      message: msg,
+      retryable: false,
+      remediation:
+        'Configure ISPSOFT_HUMAN_APPROVER_SECRET (or ISPSOFT_HUMAN_APPROVER_KEYS) on the server and pass Authorization: Bearer <human_secret>.',
+      recovery_actions: [
+        {
+          action: 'AUTHENTICATE',
+          description: 'Authenticate out-of-band as an authorized human controls engineer.',
+          automated: false,
+          priority: 1,
+        },
+      ],
+      context: { http_status: status, path: req.path },
+      request_id: reqId,
+    });
+    res.status(status).json({
+      success: false,
+      error_code: detail.error_code,
+      error: msg,
+      error_detail: detail,
+    });
+    return;
+  }
+  res.locals.humanEngineerId = auth.engineer_id ?? 'senior_engineer';
+  next();
+}
+
+app.use('/api/safety', requireHumanOperatorAuth);
+
+app.get('/api/safety/status', (_req: Request, res: Response) => {
+  res.json(getOtSafetyStatusSnapshot());
+});
+
+app.get('/api/safety/proposals', (req: Request, res: Response) => {
+  const statusFilter = typeof req.query.status === 'string' ? req.query.status : undefined;
+  const proposals = listChangeProposals(statusFilter);
+  res.json({ success: true, count: proposals.length, proposals });
+});
+
+app.get('/api/safety/proposals/:id', (req: Request, res: Response) => {
+  const prop = getChangeProposal(String(req.params.id ?? ''));
+  if (!prop) {
+    res.status(404).json({ success: false, error_code: 'NOT_FOUND', error: `Unknown proposal "${req.params.id}"` });
+    return;
+  }
+  res.json({ success: true, proposal: prop });
+});
+
+app.post('/api/safety/proposals/:id/approve', (req: Request, res: Response) => {
+  try {
+    const engineerId = String(res.locals.humanEngineerId ?? 'senior_engineer');
+    const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+    const out = approveChangeProposalByHuman(String(req.params.id ?? ''), engineerId, note);
+    res.json({ success: true, engineer_id: engineerId, ...out });
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error_code: 'VALIDATION_ERROR',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post('/api/safety/proposals/:id/reject', (req: Request, res: Response) => {
+  try {
+    const engineerId = String(res.locals.humanEngineerId ?? 'senior_engineer');
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : 'Rejected by controls engineer';
+    const proposal = rejectChangeProposalByHuman(String(req.params.id ?? ''), engineerId, reason);
+    res.json({ success: true, engineer_id: engineerId, proposal });
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error_code: 'VALIDATION_ERROR',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.get('/api/safety/policy', (_req: Request, res: Response) => {
+  res.json({ success: true, policy: loadPlantSafetyPolicy() });
+});
+
+app.put('/api/safety/policy', (req: Request, res: Response) => {
+  try {
+    const engineerId = String(res.locals.humanEngineerId ?? 'senior_engineer');
+    const body = req.body && typeof req.body === 'object' ? (req.body as Partial<PlantSafetyPolicy>) : {};
+    const policy = updatePlantSafetyPolicy(body, engineerId);
+    res.json({ success: true, updated_by: engineerId, policy });
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error_code: 'VALIDATION_ERROR',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.post('/api/safety/kill-switch', async (req: Request, res: Response) => {
+  try {
+    const engineerId = String(res.locals.humanEngineerId ?? 'senior_engineer');
+    const action = String(req.body?.action ?? 'engage').trim().toLowerCase();
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : 'Operator kill-switch action';
+    if (action === 'engage') {
+      const engaged = engagePlantKillSwitch('human_engineer', engineerId, reason);
+      let rollbackResult: Record<string, unknown> | undefined;
+      if (req.body?.rollback_last_write === true) {
+        rollbackResult = await executeEmergencyRollbackLastWrite(engineerId, reason);
+      }
+      res.json({
+        success: true,
+        action: 'engage',
+        engineer_id: engineerId,
+        ...engaged,
+        ...(rollbackResult ? { emergency_rollback: rollbackResult } : {}),
+      });
+      return;
+    }
+    if (action === 'release') {
+      const state = releasePlantKillSwitch(engineerId, reason);
+      res.json({ success: true, action: 'release', engineer_id: engineerId, state });
+      return;
+    }
+    res.status(400).json({ success: false, error_code: 'VALIDATION_ERROR', error: 'action must be "engage" or "release"' });
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error_code: 'VALIDATION_ERROR',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+app.get('/api/safety/audit', (req: Request, res: Response) => {
+  const limit = Number(req.query.limit ?? 50);
+  const entries = listOtAuditEntries(Number.isFinite(limit) ? limit : 50);
+  res.json({ success: true, count: entries.length, entries });
+});
+
+app.get('/api/safety/audit/verify', (_req: Request, res: Response) => {
+  res.json({ success: true, ...verifyOtAuditChain() });
+});
+
+app.get('/api/safety/dossier', (req: Request, res: Response) => {
+  const plantName = typeof req.query.plant_name === 'string' ? req.query.plant_name : undefined;
+  const auditorName =
+    typeof req.query.auditor_name === 'string' ? req.query.auditor_name : String(res.locals.humanEngineerId ?? '');
+  const save = req.query.save !== 'false';
+  res.json(exportMocComplianceDossier({ plant_name: plantName, auditor_name: auditorName, save_to_workspace: save }));
 });
 
 // Ensure unknown endpoints always return pure standardized JSON (never Express HTML 404/500 pages)

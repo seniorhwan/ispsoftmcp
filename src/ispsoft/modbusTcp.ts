@@ -3,6 +3,13 @@ import { decodeContainer, inspectContainer } from './containers.js';
 import { mapDevice, reverseMapModbus } from './dvpModbus.js';
 import { readDeviceInitFromSource, readRetainConfigFromSource } from './hwConfig.js';
 import { FileTransformError, decodeCodepage } from './limits.js';
+import {
+  PlcTargetDriver,
+  appendOtAuditEvent,
+  createLiveChangeProposal,
+  executeGatedLiveWrite,
+  getKillSwitchState,
+} from './otSafetyControlPlane.js';
 import { runSimModbusProbe } from './simulator.js';
 import { normalizeVirtualPath, readFileBuffer, writeFileBuffer } from './workspace.js';
 
@@ -204,13 +211,141 @@ export interface ModbusTcpClientRequest {
   value?: number | boolean;
   values?: Array<number | boolean>;
   confirm_live_write?: boolean;
+  permit_token?: string;
   // For backup_snapshot
   ranges?: Array<{ device: string; count: number }>;
   backup_name?: string;
-  // For compare_with_project
+  // For compare_with_project / shadow-twin
   project_path?: string;
   // For restore_snapshot
   snapshot_path?: string;
+}
+
+export function createDeltaModbusTcpDriver(opts: {
+  host: string;
+  port?: number;
+  unitId?: number;
+  model?: string;
+  timeoutMs?: number;
+}): PlcTargetDriver {
+  const port = opts.port ?? 502;
+  const unitId = Math.max(1, Math.min(247, opts.unitId ?? 1));
+  const model = (opts.model || 'ES2').trim().toUpperCase();
+  const timeoutMs = opts.timeoutMs ?? 3000;
+  const target = validatePlcTargetHost(opts.host, port);
+  return {
+    driverId: 'delta-modbus-tcp',
+    targetId: `${target.host}:${target.port}/unit:${unitId}`,
+    host: target.host,
+    port: target.port,
+    unitId,
+    model,
+    async readDevice(device: string, count: number) {
+      const r = await readDeltaDeviceOverTcp(target.host, target.port, unitId, device, count, model, timeoutMs);
+      return { device: r.device, data_type: r.data_type, values: r.values };
+    },
+    async writeDevice(device: string, values: Array<boolean | number>) {
+      const w = await writeDeltaDeviceOverTcp(target.host, target.port, unitId, device, values, model, timeoutMs);
+      return {
+        function_code: w.function_code,
+        pdu_address: w.pdu_address,
+        written_count: w.written_count,
+        raw: w,
+      };
+    },
+  };
+}
+
+export async function proposeModbusLiveChange(opts: {
+  host: string;
+  port?: number;
+  unit_id?: number;
+  model?: string;
+  timeout_ms?: number;
+  device: string;
+  value?: number | boolean;
+  values?: Array<number | boolean>;
+  reason: string;
+  project_path?: string;
+  requested_by?: string;
+}): Promise<Record<string, unknown>> {
+  const vals: Array<boolean | number> =
+    Array.isArray(opts.values) && opts.values.length > 0
+      ? opts.values
+      : opts.value !== undefined
+        ? [opts.value]
+        : [];
+  if (vals.length === 0) {
+    throw new FileTransformError('value or values[] is required to propose a live PLC change');
+  }
+  const driver = createDeltaModbusTcpDriver({
+    host: opts.host,
+    port: opts.port,
+    unitId: opts.unit_id,
+    model: opts.model,
+    timeoutMs: opts.timeout_ms,
+  });
+  const created = await createLiveChangeProposal(driver, {
+    device: opts.device,
+    values: vals,
+    reason: opts.reason,
+    projectPath: opts.project_path,
+    requestedBy: opts.requested_by,
+  });
+  return {
+    success: true,
+    ...created,
+    next_human_action: `A human controls engineer must review GET ${created.human_review_endpoint} and sign POST ${created.human_review_endpoint}/approve with ISPSOFT_HUMAN_APPROVER_SECRET to mint a single-use permit_token.`,
+  };
+}
+
+export async function executeEmergencyRollbackLastWrite(
+  humanEngineerId: string,
+  reason: string,
+): Promise<Record<string, unknown>> {
+  const ks = getKillSwitchState();
+  const last = ks.last_live_write;
+  if (!last) {
+    return {
+      success: false,
+      error: 'No recorded live PLC write exists to roll back.',
+    };
+  }
+  const driver = createDeltaModbusTcpDriver({
+    host: last.host,
+    port: last.port,
+    unitId: last.unit_id,
+    model: last.model,
+    timeoutMs: 3000,
+  });
+  const written = await driver.writeDevice(last.device, last.previous_values);
+  const readback = await driver.readDevice(last.device, last.previous_values.length);
+  const audit = appendOtAuditEvent({
+    event_type: 'EMERGENCY_ROLLBACK_EXECUTED',
+    actor_type: 'human_engineer',
+    actor_id: humanEngineerId,
+    target: last.target_id,
+    device: last.device,
+    proposal_id: last.proposal_id,
+    outcome: 'ROLLED_BACK',
+    details: {
+      reason,
+      restored_values: last.previous_values,
+      readback_values: readback.values,
+      backup_path: last.backup_path,
+    },
+  });
+  return {
+    success: true,
+    rolled_back_proposal_id: last.proposal_id,
+    target: `${last.host}:${last.port}`,
+    device: last.device,
+    restored_values: last.previous_values,
+    readback_values: readback.values,
+    written,
+    audit_seq: audit.seq,
+    audit_entry_hash: audit.entry_hash,
+  };
 }
 
 async function readDeltaDeviceOverTcp(
@@ -333,7 +468,6 @@ export async function executeModbusTcpClient(req: ModbusTcpClientRequest): Promi
   }
 
   if (req.action === 'write_device') {
-    assertLiveWriteAllowed(req.confirm_live_write);
     if (!req.device) throw new FileTransformError('device is required for write_device');
     const vals: Array<boolean | number> =
       Array.isArray(req.values) && req.values.length > 0
@@ -343,40 +477,22 @@ export async function executeModbusTcpClient(req: ModbusTcpClientRequest): Promi
           : [];
     if (vals.length === 0) throw new FileTransformError('value or values[] is required for write_device');
 
-    // Mandatory pre-write automatic backup snapshot!
-    const preWrite = await readDeltaDeviceOverTcp(target.host, target.port, unitId, req.device, vals.length, model, timeoutMs);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupPath = normalizeVirtualPath(`/workspace/backups/modbus_prewrite_${preWrite.device}_${stamp}.json`);
-    const backupDoc = {
-      captured_at: new Date().toISOString(),
-      reason: 'auto_pre_write_backup',
+    const driver = createDeltaModbusTcpDriver({
       host: target.host,
       port: target.port,
-      unit_id: unitId,
+      unitId,
       model,
-      entries: [
-        {
-          device: preWrite.device,
-          data_type: preWrite.data_type,
-          values: preWrite.values,
-        },
-      ],
-    };
-    writeFileBuffer(backupPath, Buffer.from(JSON.stringify(backupDoc, null, 2), 'utf8'), true);
-
-    const written = await writeDeltaDeviceOverTcp(target.host, target.port, unitId, req.device, vals, model, timeoutMs);
-    const readback = await readDeltaDeviceOverTcp(target.host, target.port, unitId, req.device, vals.length, model, timeoutMs);
+      timeoutMs,
+    });
+    const gatedResult = await executeGatedLiveWrite(driver, {
+      device: req.device,
+      values: vals,
+      permitToken: req.permit_token,
+      projectPath: req.project_path,
+      actorId: 'mcp_agent',
+    });
     return {
-      success: true,
-      target: `${target.host}:${target.port}`,
-      unit_id: unitId,
-      model,
-      device: preWrite.device,
-      pre_write_backup_path: backupPath,
-      previous_values: preWrite.values,
-      written,
-      readback_values: readback.values,
-      verified_match: readback.values.every((v, idx) => Boolean(v) === Boolean(vals[idx]) || Number(v) === Number(vals[idx])),
+      ...gatedResult,
     };
   }
 
@@ -489,7 +605,6 @@ export async function executeModbusTcpClient(req: ModbusTcpClientRequest): Promi
   }
 
   if (req.action === 'restore_snapshot') {
-    assertLiveWriteAllowed(req.confirm_live_write);
     if (!req.snapshot_path) throw new FileTransformError('snapshot_path is required for restore_snapshot');
     const snapNorm = normalizeVirtualPath(req.snapshot_path);
     const snapDoc = JSON.parse(readFileBuffer(snapNorm).toString('utf8')) as {
@@ -499,39 +614,34 @@ export async function executeModbusTcpClient(req: ModbusTcpClientRequest): Promi
       throw new FileTransformError(`Snapshot "${snapNorm}" has no restorable entries`);
     }
 
-    // Take fresh pre-restore backup before mutating PLC
-    const preEntries: Array<{ device: string; data_type: 'bit' | 'word'; values: Array<boolean | number> }> = [];
-    for (const entry of snapDoc.entries) {
-      const cur = await readDeltaDeviceOverTcp(target.host, target.port, unitId, entry.device, entry.values.length, model, timeoutMs);
-      preEntries.push({ device: cur.device, data_type: cur.data_type, values: cur.values });
-    }
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const preBackupPath = normalizeVirtualPath(`/workspace/backups/modbus_prerestore_${stamp}.json`);
-    writeFileBuffer(
-      preBackupPath,
-      Buffer.from(
-        JSON.stringify(
-          { captured_at: new Date().toISOString(), reason: 'auto_pre_restore_backup', host: target.host, port: target.port, unit_id: unitId, model, entries: preEntries },
-          null,
-          2,
-        ),
-        'utf8',
-      ),
-      true,
-    );
-
+    const driver = createDeltaModbusTcpDriver({
+      host: target.host,
+      port: target.port,
+      unitId,
+      model,
+      timeoutMs,
+    });
+    const results: Record<string, unknown>[] = [];
     let restoredPoints = 0;
     for (const entry of snapDoc.entries) {
-      await writeDeltaDeviceOverTcp(target.host, target.port, unitId, entry.device, entry.values, model, timeoutMs);
-      restoredPoints += entry.values.length;
+      const res = await executeGatedLiveWrite(driver, {
+        device: entry.device,
+        values: entry.values,
+        permitToken: req.permit_token,
+        projectPath: req.project_path,
+        actorId: 'mcp_agent',
+      });
+      results.push(res as unknown as Record<string, unknown>);
+      if (res.success) restoredPoints += entry.values.length;
     }
+    const allOk = results.every((r) => r.success === true);
     return {
-      success: true,
+      success: allOk,
       target: `${target.host}:${target.port}`,
       restored_from: snapNorm,
-      pre_restore_backup_path: preBackupPath,
       restored_ranges: snapDoc.entries.length,
       restored_points: restoredPoints,
+      entries: results,
     };
   }
 

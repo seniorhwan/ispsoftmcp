@@ -1,0 +1,22 @@
+{
+  "captured_at": "2026-12-09T17:49:11.472Z",
+  "reason": "auto_pre_write_backup",
+  "proposal_id": "CR-93DDBF711ADC",
+  "approvers": [
+    "lead_controls_eng"
+  ],
+  "driver_id": "delta-modbus-tcp",
+  "host": "127.0.0.1",
+  "port": 46053,
+  "unit_id": 1,
+  "model": "ES2",
+  "entries": [
+    {
+      "device": "D202",
+      "data_type": "word",
+      "values": [
+        750
+      ]
+    }
+  ]
+}

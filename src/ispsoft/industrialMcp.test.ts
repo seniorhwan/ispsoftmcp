@@ -179,8 +179,8 @@ test('all MCP_TOOLS have consistent schemas, annotations, and bounded validation
   assert.equal(delMissing.success, false);
   assert.equal(delMissing.error_code, 'NOT_FOUND');
 
-  // Strict schema compliance across all 99 AI-agent tools (85 base + 9 end-to-end automation + 5 progressive token gateway tools)
-  assert.equal(annotated.length, 99);
+  // Strict schema compliance across all 102 AI-agent tools (85 base + 9 end-to-end automation + 5 progressive token gateway + 3 OT safety governance tools)
+  assert.equal(annotated.length, 102);
   const walkSchema = (node: Record<string, unknown>, loc: string) => {
     assert.ok(!Array.isArray(node.type), `${loc}: type must not be an array`);
     if (node.type === 'array') {

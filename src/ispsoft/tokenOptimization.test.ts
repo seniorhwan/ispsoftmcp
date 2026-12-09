@@ -48,10 +48,10 @@ test('Progressive 5-tool gateway cuts upfront schema tokens by >92% while suppor
   assert.ok(profTools.length > 5 && profTools.length < 25, `Expected compact verification profile, got ${profTools.length}`);
   assert.ok(profTools.some((t) => t.name === 'ispsoft_autonomous_verify_loop'));
 
-  // Full mode: all 99 tools with compressed schemas strictly smaller than uncompressed baseline
+  // Full mode: all 102 tools with compressed schemas strictly smaller than uncompressed baseline
   const fullRes = handleSingleRpc({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: { mode: 'full' } });
   const fullTools = ((fullRes.body as Record<string, unknown>).result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(fullTools.length, 99);
+  assert.equal(fullTools.length, 102);
   const compressedFullTokens = estimateTokens({ tools: fullTools });
   assert.ok(compressedFullTokens < baselineTokens, `Compressed full catalog (${compressedFullTokens}) should be smaller than raw baseline (${baselineTokens})`);
 
@@ -295,10 +295,10 @@ test('HTTP /mcp mode toggles, structuredContent opt-in header, and token_economi
     };
     assert.equal(manifest.toolMode, 'gateway');
     assert.equal(manifest.exposedToolCount, 5);
-    assert.equal(manifest.toolCount, 99);
+    assert.equal(manifest.toolCount, 102);
     assert.ok(manifest.tokenOptimization.schemaTokenSavingsPct >= 92);
 
-    // POST /mcp tools/list defaults to 5 tools; ?mode=full returns 99 tools
+    // POST /mcp tools/list defaults to 5 tools; ?mode=full returns 102 tools
     const rGw = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -313,7 +313,7 @@ test('HTTP /mcp mode toggles, structuredContent opt-in header, and token_economi
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
     });
     const bodyFull = (await rFull.json()) as { result: { tools: unknown[] } };
-    assert.equal(bodyFull.result.tools.length, 99);
+    assert.equal(bodyFull.result.tools.length, 102);
 
     // Opt-in structuredContent header
     const rStruct = await fetch(`${baseUrl}/mcp`, {

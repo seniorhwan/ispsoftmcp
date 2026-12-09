@@ -185,7 +185,17 @@ import {
   SoftPlcModbusServerRequest,
   executeModbusTcpClient,
   manageSoftPlcModbusServer,
+  proposeModbusLiveChange,
 } from './modbusTcp.js';
+import {
+  engagePlantKillSwitch,
+  exportMocComplianceDossier,
+  getChangeProposal,
+  getOtSafetyStatusSnapshot,
+  listChangeProposals,
+  listOtAuditEntries,
+  verifyOtAuditChain,
+} from './otSafetyControlPlane.js';
 import {
   HmiExportFormat,
   exportHmiScadaTags,
@@ -5111,7 +5121,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'ispsoft_modbus_tcp_client',
-    description: 'Pure-Node live Modbus TCP client for Ethernet Delta PLCs (or local Soft-PLC slave servers). Read-only by default (read_device, backup_snapshot, compare_with_project). Writes (write_device, restore_snapshot) require ISPSOFT_LIVE_PLC_WRITES_ENABLED=true AND confirm_live_write=true, and automatically capture a pre-write backup snapshot before mutating controller memory.',
+    description: 'Pure-Node live Modbus TCP client for Ethernet Delta PLCs (or local Soft-PLC slave servers). Read-only by default (read_device, backup_snapshot, compare_with_project). Live writes (write_device, restore_snapshot) NEVER accept self-attested AI confirmation: they enforce the 8-lock OT Safety Control Plane requiring ISPSOFT_LIVE_PLC_WRITES_ENABLED=true, a single-use human-signed permit_token (from ispsoft_propose_live_change + out-of-band human sign-off), NAMUR VoR clamps, live permissive check, drift lock, pre-write backup, and post-write watchdog auto-rollback.',
     category: 'Live Modbus TCP & Field HIL',
     inputSchema: {
       type: 'object',
@@ -5131,6 +5141,10 @@ export const MCP_TOOLS: McpToolDef[] = [
         value: { type: 'number', description: 'Single register/coil value (0/1 for coils)' },
         values: { type: 'array', items: { type: 'number' } },
         confirm_live_write: { type: 'boolean', default: false },
+        permit_token: {
+          type: 'string',
+          description: 'Single-use HMAC-SHA256 execution permit minted by out-of-band human approval (POST /api/safety/proposals/:id/approve)',
+        },
         ranges: {
           type: 'array',
           items: {
@@ -5260,11 +5274,140 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
 
   // =========================================================================
+  // 8b. Zero-Trust OT Safety Control Plane (NAMUR NE 178 / IEC 62443 / MOC)
+  // =========================================================================
+  {
+    name: 'ispsoft_propose_live_change',
+    description: 'Submit a Management-of-Change (MOC) proposal for a live PLC write. Reads live baseline, enforces NAMUR NE 178 VoR safety envelope (forbidden zones, [min,max] clamps, slew rate, live maintenance permissive), runs optional Soft-PLC Shadow-Twin dry-run proof, and queues a SHA-256 hash-bound Change Request for out-of-band human engineer sign-off. AI agents can NEVER self-approve proposals.',
+    category: 'OT Safety & Governance',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'device', 'reason'],
+      properties: {
+        host: { type: 'string', description: 'Loopback (127.0.0.1) or allowlisted PLC host' },
+        port: { type: 'integer', minimum: 1, maximum: 65535, default: 502 },
+        unit_id: { type: 'integer', minimum: 1, maximum: 247, default: 1 },
+        model: { type: 'string', default: 'ES2' },
+        timeout_ms: { type: 'integer', minimum: 200, maximum: 15000, default: 3000 },
+        device: { type: 'string', description: 'Target PLC device (e.g. D202, M10)' },
+        value: { description: 'Single value to propose (boolean or 0/1 for coils, number for registers)' },
+        values: { type: 'array', items: { description: 'Boolean or numeric value' }, description: 'Contiguous values to propose' },
+        reason: { type: 'string', description: 'Engineering justification recorded in immutable MOC audit ledger' },
+        project_path: { type: 'string', description: 'Optional /workspace/*.isp project for Shadow-Twin dry-run proof & SIS comment protection' },
+        requested_by: { type: 'string', description: 'AI agent identifier for audit attribution' },
+      },
+    },
+    handler: () => ({
+      success: false,
+      error: 'ispsoft_propose_live_change requires async execution via executeMcpToolAsync / MCP transport.',
+    }),
+    asyncHandler: async (args) => {
+      try {
+        return await proposeModbusLiveChange({
+          host: String(args.host ?? ''),
+          port: typeof args.port === 'number' ? args.port : undefined,
+          unit_id: typeof args.unit_id === 'number' ? args.unit_id : undefined,
+          model: typeof args.model === 'string' ? args.model : undefined,
+          timeout_ms: typeof args.timeout_ms === 'number' ? args.timeout_ms : undefined,
+          device: String(args.device ?? ''),
+          value: typeof args.value === 'number' || typeof args.value === 'boolean' ? args.value : undefined,
+          values: Array.isArray(args.values) ? (args.values as Array<number | boolean>) : undefined,
+          reason: String(args.reason ?? ''),
+          project_path: typeof args.project_path === 'string' ? args.project_path : undefined,
+          requested_by: typeof args.requested_by === 'string' ? args.requested_by : undefined,
+        });
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_safety_status',
+    description: 'Inspect Zero-Trust OT Safety Control Plane posture: active plant safety policy summary, kill-switch status, pending/approved/rolled-back change proposals, hash-chained audit ledger entries & cryptographic chain verification, or trigger a one-way fail-safe emergency pause (AI agents can never release kill-switch or approve proposals).',
+    category: 'OT Safety & Governance',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['summary', 'list_proposals', 'get_proposal', 'audit_log', 'verify_audit_chain', 'engage_emergency_pause'],
+          default: 'summary',
+        },
+        proposal_id: { type: 'string' },
+        status_filter: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 25 },
+        reason: { type: 'string', description: 'Reason when engaging fail-safe emergency pause' },
+      },
+    },
+    handler: (args) => {
+      try {
+        const action = String(args.action ?? 'summary');
+        if (action === 'summary') return getOtSafetyStatusSnapshot();
+        if (action === 'list_proposals') {
+          const list = listChangeProposals(typeof args.status_filter === 'string' ? args.status_filter : undefined);
+          return { success: true, count: list.length, proposals: list };
+        }
+        if (action === 'get_proposal') {
+          const id = String(args.proposal_id ?? '').trim();
+          if (!id) return { success: false, error: 'proposal_id is required for get_proposal' };
+          const prop = getChangeProposal(id);
+          if (!prop) return { success: false, error: `Unknown proposal "${id}"` };
+          return { success: true, proposal: prop };
+        }
+        if (action === 'audit_log') {
+          const limit = typeof args.limit === 'number' ? args.limit : 25;
+          const entries = listOtAuditEntries(limit);
+          return { success: true, count: entries.length, entries };
+        }
+        if (action === 'verify_audit_chain') {
+          return { success: true, ...verifyOtAuditChain() };
+        }
+        if (action === 'engage_emergency_pause') {
+          const reason = String(args.reason ?? 'AI anomaly fail-safe emergency pause engaged');
+          const res = engagePlantKillSwitch('ai_agent', 'mcp_agent', reason);
+          return {
+            success: true,
+            note: 'Fail-safe Plant Kill-Switch engaged. Only an authenticated human engineer via POST /api/safety/kill-switch can release it.',
+            ...res,
+          };
+        }
+        return { success: false, error: `Unsupported action "${action}"` };
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_export_moc_dossier',
+    description: 'Export a SHA-256 hash-bound IEC 62443-3-3 / NAMUR NE 178 / NIST SP 800-82 Management-of-Change (MOC) Compliance Dossier containing safety policy posture, verified hash-chained audit proof, kill-switch status, and change-control history.',
+    category: 'OT Safety & Governance',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        plant_name: { type: 'string' },
+        auditor_name: { type: 'string' },
+        save_to_workspace: { type: 'boolean', default: true },
+      },
+    },
+    handler: (args) => {
+      try {
+        return exportMocComplianceDossier({
+          plant_name: typeof args.plant_name === 'string' ? args.plant_name : undefined,
+          auditor_name: typeof args.auditor_name === 'string' ? args.auditor_name : undefined,
+          save_to_workspace: typeof args.save_to_workspace === 'boolean' ? args.save_to_workspace : true,
+        });
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+
+  // =========================================================================
   // 9. Ultra-Low-Token Progressive Gateway, Batch Pipeline & Code Mode (5 Tools)
   // =========================================================================
   {
     name: 'ispsoft_discover_tools',
-    description: 'Search 94 Delta PLC tools by keyword/domain. Pass hydrate:[names] to load full schemas on demand.',
+    description: 'Search 97 Delta PLC & OT safety tools by keyword/domain. Pass hydrate:[names] to load full schemas on demand.',
     category: 'Token Gateway',
     inputSchema: {
       type: 'object',
@@ -5289,7 +5432,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'ispsoft_invoke',
-    description: 'Invoke any of the 94 ISPSoft PLC tools with optional field projection, pagination, compaction, and token cap.',
+    description: 'Invoke any of the 97 ISPSoft PLC & OT safety tools with optional field projection, pagination, compaction, and token cap.',
     category: 'Token Gateway',
     inputSchema: {
       type: 'object',
@@ -5604,7 +5747,7 @@ export function getToolsForMode(modeOverride?: string, toolsetsOverride?: string
         annotations,
       }));
   }
-  // mode === 'full': all 99 tools with compressed schemas to save ~30% even in full mode
+  // mode === 'full': all 102 tools with compressed schemas to save ~30% even in full mode
   return all.map(({ name, description, inputSchema, annotations }) => ({
     name,
     description: GATEWAY_TOOL_NAMES.has(name) ? description : compressDescription(description, 110),

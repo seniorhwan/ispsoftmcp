@@ -268,7 +268,7 @@ test('Headless HTTP MCP API + Live SSE Stream receives MCP events (zero Web UI)'
     const manifest = (await manifestRes.json()) as { protocol?: string; mode?: string; toolCount?: number; exposedToolCount?: number };
     assert.equal(manifest.protocol, 'mcp');
     assert.equal(manifest.mode, 'headless-agent-only');
-    assert.equal(manifest.toolCount, 99);
+    assert.equal(manifest.toolCount, 102);
     assert.equal(manifest.exposedToolCount, 5);
 
     // Start simulator session purely via MCP tool over REST

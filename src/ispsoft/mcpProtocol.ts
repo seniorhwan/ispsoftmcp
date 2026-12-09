@@ -998,6 +998,7 @@ export function deriveToolAnnotations(name: string): ToolAnnotations {
     name.startsWith('ispsoft_download') ||
     name === 'ispsoft_modbus_tcp_client' ||
     name === 'ispsoft_sim_modbus_tcp_server' ||
+    name === 'ispsoft_propose_live_change' ||
     (name.includes('_monitor') && !name.includes('sim_monitor'));
 
   const title = name

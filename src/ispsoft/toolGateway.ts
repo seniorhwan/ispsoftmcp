@@ -15,6 +15,7 @@ export type ToolsetDomain =
   | 'simulation'
   | 'verification'
   | 'field_modbus'
+  | 'safety_governance'
   | 'commissioning';
 
 export const ALL_TOOLSET_DOMAINS: readonly ToolsetDomain[] = [
@@ -23,6 +24,7 @@ export const ALL_TOOLSET_DOMAINS: readonly ToolsetDomain[] = [
   'simulation',
   'verification',
   'field_modbus',
+  'safety_governance',
   'commissioning',
 ];
 
@@ -50,6 +52,13 @@ export interface CatalogToolSummary {
 
 export function classifyToolDomain(tool: { name: string; category?: string }): ToolsetDomain {
   const n = tool.name.toLowerCase();
+  if (
+    n.includes('propose_live_change') ||
+    n.includes('safety_status') ||
+    n.includes('moc_dossier')
+  ) {
+    return 'safety_governance';
+  }
   if (
     n.includes('modbus') ||
     n.includes('hwconfig') ||
@@ -182,6 +191,7 @@ export function discoverTools(
     verification: 0,
     field_modbus: 0,
     commissioning: 0,
+    safety_governance: 0,
   };
   for (const t of underlying) {
     domainCounts[classifyToolDomain(t)] += 1;

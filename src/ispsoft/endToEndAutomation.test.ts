@@ -7,6 +7,7 @@ import { runAdversarialFaultFuzzer, runDeepStaticProofs } from './formalVerify.j
 import { executeMcpTool, executeMcpToolAsync } from './tools.js';
 import { controlSimulator, startSimulatorSession } from './simulator.js';
 import { hasFile, readFileBuffer, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
+import { approveChangeProposalByHuman, createDefaultSafetyPolicy, updatePlantSafetyPolicy } from './otSafetyControlPlane.js';
 
 seedDefaultWorkspace();
 
@@ -297,32 +298,51 @@ test('Pillar 3: Live Soft-PLC Modbus TCP Slave Server <-> Pure-Node Modbus TCP C
       port: started.server.port,
       device: 'D202',
       value: 888,
-      confirm_live_write: true,
     });
     assert.equal(blocked1.success, false);
     assert.match(String(blocked1.error), /LIVE_PLC_WRITE_BLOCKED/);
 
-    // 5. Write safety gate: blocked when env=true but confirm_live_write=false
+    // 5. Zero-Trust Safety Gate: blocked even when env=true without a human-signed execution permit!
     process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED = 'true';
+    updatePlantSafetyPolicy(createDefaultSafetyPolicy(), 'e2e_test_setup');
     const blocked2 = await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'write_device',
       host: '127.0.0.1',
       port: started.server.port,
       device: 'D202',
       value: 888,
-      confirm_live_write: false,
     });
     assert.equal(blocked2.success, false);
-    assert.match(String(blocked2.error), /confirm_live_write/);
+    assert.match(String(blocked2.error), /HUMAN_PERMIT_REQUIRED/);
 
-    // 6. Gated write with BOTH locks enabled -> captures automatic pre-write backup & mutates live Soft-PLC!
+    // 6. Propose live write with Shadow-Twin pre-flight proof -> Out-of-band human approval -> Gated write!
+    const prop1 = (await executeMcpToolAsync('ispsoft_propose_live_change', {
+      host: '127.0.0.1',
+      port: started.server.port,
+      device: 'D202',
+      value: 912,
+      reason: 'E2E pump setpoint tuning after commissioning review',
+      project_path: projPath,
+    })) as {
+      success: boolean;
+      proposal: { proposal_id: string; shadow_twin_proof: { executed: boolean; passed: boolean } };
+    };
+    assert.equal(prop1.success, true);
+    assert.equal(prop1.proposal.shadow_twin_proof.executed, true);
+    assert.equal(prop1.proposal.shadow_twin_proof.passed, true);
+
+    const approved1 = approveChangeProposalByHuman(prop1.proposal.proposal_id, 'lead_controls_eng', 'Verified safe');
+    assert.equal(approved1.fully_approved, true);
+    assert.ok(approved1.permit_token);
+
     const written = (await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'write_device',
       host: '127.0.0.1',
       port: started.server.port,
       device: 'D202',
       value: 912,
-      confirm_live_write: true,
+      permit_token: approved1.permit_token,
+      project_path: projPath,
     })) as {
       success: boolean;
       pre_write_backup_path: string;
@@ -347,13 +367,26 @@ test('Pillar 3: Live Soft-PLC Modbus TCP Slave Server <-> Pure-Node Modbus TCP C
     assert.equal(cmpDrift.in_sync, false);
     assert.ok(cmpDrift.mismatch_count >= 1);
 
-    // 8. Restore from the automatic pre-write backup snapshot -> restores 750!
+    // 8. Propose + approve restore from the automatic pre-write backup snapshot -> restores 750!
+    const propRestore = (await executeMcpToolAsync('ispsoft_propose_live_change', {
+      host: '127.0.0.1',
+      port: started.server.port,
+      device: 'D202',
+      value: 750,
+      reason: 'Restore D202 from automatic pre-write backup snapshot',
+      project_path: projPath,
+    })) as { success: boolean; proposal: { proposal_id: string } };
+    assert.equal(propRestore.success, true);
+    const approvedRestore = approveChangeProposalByHuman(propRestore.proposal.proposal_id, 'lead_controls_eng', 'Restore approved');
+    assert.ok(approvedRestore.permit_token);
+
     const restored = (await executeMcpToolAsync('ispsoft_modbus_tcp_client', {
       action: 'restore_snapshot',
       host: '127.0.0.1',
       port: started.server.port,
       snapshot_path: written.pre_write_backup_path,
-      confirm_live_write: true,
+      permit_token: approvedRestore.permit_token,
+      project_path: projPath,
     })) as { success: boolean; restored_points: number };
     assert.equal(restored.success, true);
     assert.equal(restored.restored_points, 1);
