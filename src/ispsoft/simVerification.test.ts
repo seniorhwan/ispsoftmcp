@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { buildProjectFromBundle } from './authoring.js';
 import {
@@ -18,7 +21,23 @@ import {
   startSimulatorSession,
 } from './simulator.js';
 import { executeMcpTool } from './tools.js';
-import { writeFileBuffer } from './workspace.js';
+import { resetWorkspaceMemoryCacheForTests, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
+
+const prevWorkDir = process.env.ISPSOFT_WORK_DIR;
+const simVerifyWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-simverify-ws-'));
+
+test.before(() => {
+  process.env.ISPSOFT_WORK_DIR = simVerifyWorkDir;
+  resetWorkspaceMemoryCacheForTests();
+  seedDefaultWorkspace();
+});
+
+test.after(() => {
+  resetWorkspaceMemoryCacheForTests();
+  if (prevWorkDir === undefined) delete process.env.ISPSOFT_WORK_DIR;
+  else process.env.ISPSOFT_WORK_DIR = prevWorkDir;
+  fs.rmSync(simVerifyWorkDir, { recursive: true, force: true });
+});
 
 function createVerificationProject(pathSuffix: string, includeDoubleCoil = false): string {
   const projPath = `/workspace/test_verify_${pathSuffix}.isp`;

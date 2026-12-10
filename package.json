@@ -1,18 +1,47 @@
 {
   "name": "ispsoft-mcp",
-  "version": "1.0.0",
-  "description": "AI-agent-first Delta ISPSoft MCP server: full project authoring, LD/ST/IL editing, static check, Soft-PLC simulation & online monitoring, and Modbus PDU mapping",
+  "version": "1.2.0",
+  "description": "Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH): 5-tool progressive gateway (96% fewer tokens), Soft-PLC simulator, formal verification, and human-permit-gated Modbus TCP safety control plane",
+  "license": "MIT",
   "type": "module",
   "main": "dist/server.js",
   "bin": {
     "ispsoft-mcp": "dist/stdio.js"
   },
+  "files": [
+    "dist/",
+    "!dist/**/*.test.*",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    ".env.example"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "plc",
+    "delta",
+    "ispsoft",
+    "modbus",
+    "modbus-tcp",
+    "iec-61131-3",
+    "ot-security",
+    "industrial-automation",
+    "soft-plc",
+    "zero-trust"
+  ],
   "scripts": {
     "dev": "tsx server.ts",
     "mcp:stdio": "tsx stdio.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "lint": "tsc --noEmit && node scripts/lintBoundaries.mjs"
+    "lint": "tsc --noEmit && node scripts/lintBoundaries.mjs",
+    "test": "tsx --test src/ispsoft/industrialMcp.test.ts src/ispsoft/simulatorDiagnostics.test.ts src/ispsoft/ispsoftFullFeatures.test.ts src/ispsoft/failureHardening.test.ts src/ispsoft/simVerification.test.ts src/ispsoft/endToEndAutomation.test.ts src/ispsoft/tokenOptimization.test.ts src/ispsoft/otSafetyControlPlane.test.ts",
+    "demo": "tsx scripts/demo.ts",
+    "prepublishOnly": "npm run build && npm run lint && npm test"
   },
   "dependencies": {
     "express": "^4.21.2",

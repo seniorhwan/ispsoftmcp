@@ -1,10 +1,27 @@
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.vscode/
-.testtmp/
+# Dependencies & build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local secrets & runtime OT safety state (never commit!)
+.env
+.env.local
+.ot_safety_state/
+
+# Ephemeral workspace artifacts & generated backups/reports
+workspace/.mcp_artifacts/
+workspace/backups/
+workspace/exports/
+workspace/handover/
+workspace/reports/
+workspace/tests/
 workspace/*.isp
 workspace/*.ini
 workspace/*.mpu
 workspace/*.bak
+
+# Editor & OS junk
+.vscode/
+.DS_Store
+*.log
+.testtmp/

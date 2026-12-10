@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-lint-test:
+    name: Build, Boundary Lint, Test & Demo (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["20", "22"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Type-check & OT Architecture Boundary Lint
+        run: npm run lint
+
+      - name: Run full unit, integration & concurrency test suite
+        run: npm test
+
+      - name: Run 60-second Zero-Trust OT live demo
+        run: npm run demo
+
+      - name: Verify npm publish tarball
+        run: npm pack --dry-run

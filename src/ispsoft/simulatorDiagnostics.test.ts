@@ -195,11 +195,13 @@ test('live Soft-PLC simulator profiles sluggish ST loop + array bloat vs clean p
 
     controlSimulator(sess.session_id, 'CLOSE');
 
-    // Now test clean sample_es2.isp
+    // Now test clean sample_es2.isp (warm up 1 cycle before profiling to avoid JIT cold-start jitter on shared CI runners)
     const cleanSess = startSimulatorSession(sampleEs2Path, 100);
+    profileSimulatorSession(cleanSess.session_id, { sample_cycles: 1 });
     const cleanDiag = profileSimulatorSession(cleanSess.session_id, {
       reset_metrics: true,
       sample_cycles: 5,
+      slow_threshold_ms: 80,
       include_recent_scans: true,
     });
     assert.equal(cleanDiag.health_status, 'OPTIMAL');

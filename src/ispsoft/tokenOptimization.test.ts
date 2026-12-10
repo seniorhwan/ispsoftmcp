@@ -1,10 +1,30 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { app } from '../../server.js';
 import { handleSingleRpc, handleSingleRpcAsync } from './mcpServer.js';
 import { executeMcpTool, executeMcpToolAsync, getFullCatalogBaselineTokens } from './tools.js';
 import { estimateTokens, projectFields } from './tokenOptimizer.js';
+import { resetWorkspaceMemoryCacheForTests, seedDefaultWorkspace } from './workspace.js';
+
+const prevWorkDir = process.env.ISPSOFT_WORK_DIR;
+const tokenOptWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-tokenopt-ws-'));
+
+test.before(() => {
+  process.env.ISPSOFT_WORK_DIR = tokenOptWorkDir;
+  resetWorkspaceMemoryCacheForTests();
+  seedDefaultWorkspace();
+});
+
+test.after(() => {
+  resetWorkspaceMemoryCacheForTests();
+  if (prevWorkDir === undefined) delete process.env.ISPSOFT_WORK_DIR;
+  else process.env.ISPSOFT_WORK_DIR = prevWorkDir;
+  fs.rmSync(tokenOptWorkDir, { recursive: true, force: true });
+});
 
 function startTestServer(): Promise<{ server: http.Server; baseUrl: string }> {
   return new Promise((resolve) => {

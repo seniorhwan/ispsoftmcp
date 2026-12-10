@@ -9,7 +9,7 @@ import { compileMachineSpecToProject } from './specCompiler.js';
 import { runAdversarialFaultFuzzer, runDeepStaticProofs } from './formalVerify.js';
 import { executeMcpTool, executeMcpToolAsync } from './tools.js';
 import { controlSimulator, startSimulatorSession } from './simulator.js';
-import { hasFile, readFileBuffer, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
+import { hasFile, readFileBuffer, resetWorkspaceMemoryCacheForTests, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
 import {
   _resetOtSafetyRuntimeCacheForTests,
   approveChangeProposalByHuman,
@@ -17,7 +17,21 @@ import {
   updatePlantSafetyPolicy,
 } from './otSafetyControlPlane.js';
 
-seedDefaultWorkspace();
+const prevWorkDir = process.env.ISPSOFT_WORK_DIR;
+const e2eWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-e2e-ws-'));
+
+test.before(() => {
+  process.env.ISPSOFT_WORK_DIR = e2eWorkDir;
+  resetWorkspaceMemoryCacheForTests();
+  seedDefaultWorkspace();
+});
+
+test.after(() => {
+  resetWorkspaceMemoryCacheForTests();
+  if (prevWorkDir === undefined) delete process.env.ISPSOFT_WORK_DIR;
+  else process.env.ISPSOFT_WORK_DIR = prevWorkDir;
+  fs.rmSync(e2eWorkDir, { recursive: true, force: true });
+});
 
 test('Pillar 1: Standard FB library & Spec-to-PLC compiler enforce octal DVP X/Y, 32-bit alignment, and C&E interlocks', () => {
   const listRes = executeMcpTool('ispsoft_standard_fb_library', { action: 'list' }) as {

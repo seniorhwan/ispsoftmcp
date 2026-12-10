@@ -24,9 +24,7 @@ import {
 } from './otSafetyControlPlane.js';
 import { controlSimulator, forceAndWriteSimulator, startSimulatorSession } from './simulator.js';
 import { MCP_TOOLS, executeMcpTool, executeMcpToolAsync } from './tools.js';
-import { hasFile, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
-
-seedDefaultWorkspace();
+import { hasFile, resetWorkspaceMemoryCacheForTests, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
 
 const VALID_SIGNING_SECRET = 'test-ot-permit-signing-secret-256bit-key-0123456789';
 
@@ -71,6 +69,7 @@ function buildSafetyTestProject(pathStr: string): string {
 }
 
 const ENV_KEYS = [
+  'ISPSOFT_WORK_DIR',
   'ISPSOFT_OT_SAFETY_DIR',
   'ISPSOFT_LIVE_PLC_WRITES_ENABLED',
   'ISPSOFT_HUMAN_APPROVER_SECRET',
@@ -86,7 +85,9 @@ async function createSafetyHarness(tag: string): Promise<SafetyHarness> {
   const savedEnv: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
 
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `ispsoft-safety-ws-${tag}-`));
   const safetyDir = fs.mkdtempSync(path.join(os.tmpdir(), `ispsoft-safety-${tag}-`));
+  process.env.ISPSOFT_WORK_DIR = workDir;
   process.env.ISPSOFT_OT_SAFETY_DIR = safetyDir;
   process.env.ISPSOFT_PERMIT_SIGNING_SECRET = VALID_SIGNING_SECRET;
   process.env.ISPSOFT_HUMAN_APPROVER_SECRET = 'human-secret-default';
@@ -95,6 +96,8 @@ async function createSafetyHarness(tag: string): Promise<SafetyHarness> {
   delete process.env.ISPSOFT_LIVE_PLC_WRITES_ENABLED;
   delete process.env.ISPSOFT_CORS_ALLOWED_ORIGINS;
   delete process.env.ISPSOFT_SAFETY_ADMIN_ORIGIN;
+  resetWorkspaceMemoryCacheForTests();
+  seedDefaultWorkspace();
   _resetOtSafetyRuntimeCacheForTests();
 
   const projPath = buildSafetyTestProject(`/workspace/OT_Safety_${tag}.isp`);
@@ -126,7 +129,9 @@ async function createSafetyHarness(tag: string): Promise<SafetyHarness> {
       });
       controlSimulator(sim.session_id, 'CLOSE');
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      resetWorkspaceMemoryCacheForTests();
       fs.rmSync(safetyDir, { recursive: true, force: true });
+      fs.rmSync(workDir, { recursive: true, force: true });
       for (const k of ENV_KEYS) {
         if (savedEnv[k] === undefined) delete process.env[k];
         else process.env[k] = savedEnv[k];
@@ -837,7 +842,7 @@ test('OT Safety 10: Kill-switch epoch revocation, emergency rollback, HTTP 404/4
       permit_token: a1.permit_token,
       project_path: h.projPath,
     });
-    assert.equal(w1.success, true);
+    assert.equal(w1.success, true, JSON.stringify(w1));
 
     const p2 = (await executeMcpToolAsync('ispsoft_propose_live_change', {
       host: '127.0.0.1',
