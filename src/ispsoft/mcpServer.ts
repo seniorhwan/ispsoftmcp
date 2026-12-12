@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   executeMcpTool,
   executeMcpToolAsync,
@@ -62,17 +64,31 @@ function finalizeToolCallEnvelope(
         }) as Record<string, unknown>)
       : output;
 
+  const enrichedPayload =
+    isError && typeof prepared.summary !== 'string'
+      ? {
+          summary: [
+            typeof prepared.error_code === 'string' ? `[${prepared.error_code}]` : '[TOOL_ERROR]',
+            typeof prepared.error === 'string' ? prepared.error : 'Tool execution failed',
+            typeof prepared.remediation === 'string' ? `Next step: ${prepared.remediation}` : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+          ...prepared,
+        }
+      : prepared;
+
   // Do not recursively spill ispsoft_read_artifact itself
   const maxTokens = resolveSoftMaxResponseTokens(ctx.maxResponseTokens);
   const spillover =
     toolName === 'ispsoft_read_artifact'
       ? {
           spilled: false,
-          payload: prepared,
+          payload: enrichedPayload,
           rawTokens,
-          emittedTokens: estimateTokens(prepared),
+          emittedTokens: estimateTokens(enrichedPayload),
         }
-      : spillPayloadIfOversized(prepared, { maxTokens, toolName });
+      : spillPayloadIfOversized(enrichedPayload, { maxTokens, toolName });
 
   mcpTelemetry.recordResponseTokens(rawTokens, spillover.emittedTokens, spillover.spilled);
 
@@ -99,10 +115,67 @@ function finalizeToolCallEnvelope(
 }
 
 export const SERVER_NAME = 'ispsoft';
+export const SERVER_TITLE = 'Delta ISPSoft Zero-Trust OT MCP Server';
+export const SERVER_DESCRIPTION =
+  'Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH): 5-tool progressive gateway, Soft-PLC simulator, formal verification, and human-permit-gated Modbus TCP safety control plane.';
 export const SERVER_VERSION = '1.2.0';
-export const MCP_PROTOCOL_VERSION = '2025-03-26';
-export const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
+export const MCP_PROTOCOL_VERSION = '2026-07-28';
+export const SUPPORTED_PROTOCOL_VERSIONS = new Set([
+  '2026-07-28',
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+]);
 export const MAX_RPC_BATCH_SIZE = 50;
+
+export function buildServerInfo() {
+  return {
+    name: SERVER_NAME,
+    title: SERVER_TITLE,
+    version: SERVER_VERSION,
+    description: SERVER_DESCRIPTION,
+  };
+}
+
+export function buildServerCapabilities() {
+  return {
+    tools: { listChanged: false },
+    resources: { subscribe: false, listChanged: false },
+    prompts: { listChanged: false },
+    logging: {},
+  };
+}
+
+export function buildServerInstructions(): string {
+  const toolCount = getAnnotatedTools().length;
+  return [
+    `Zero-Trust OT headless Delta ISPSoft PLC MCP server (${toolCount} underlying PLC tools exposed through 5 progressive gateway tools, ~96% schema token reduction).`,
+    'Start with ispsoft_discover_tools to search and hydrate schemas on demand, call ispsoft_invoke (with fields/limit/compact) for single operations, chain compile/simulate/verify loops in one turn via ispsoft_run_batch or ispsoft_execute_code (QuickJS-WASM), and inspect spilled payloads with ispsoft_read_artifact.',
+    'Read ispsoft://llms.txt or ispsoft://workspace/files for orientation.',
+    'OT SAFETY RULE: Live PLC writes are read-only and deny-by-default. Never attempt to bypass human approval—always create a shadow-twin-verified proposal via ispsoft_propose_live_change and wait for an out-of-band human-signed permit_token before executing any live write.',
+  ].join(' ');
+}
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const LLMS_TXT_CANDIDATES = [
+  path.resolve(process.cwd(), 'llms.txt'),
+  path.resolve(MODULE_DIR, '../../llms.txt'),
+  path.resolve(MODULE_DIR, '../../../llms.txt'),
+];
+
+export function readLlmsIndexText(): string {
+  for (const candidate of LLMS_TXT_CANDIDATES) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return fs.readFileSync(candidate, 'utf8');
+      }
+    } catch {
+      // fall through to next candidate
+    }
+  }
+  return `# ${SERVER_TITLE} (v${SERVER_VERSION})\n\n${buildServerInstructions()}\n`;
+}
 
 const MAX_MCP_SESSIONS = 1000;
 const MCP_SESSION_IDLE_TTL_MS = 60 * 60 * 1000;
@@ -349,6 +422,12 @@ export function listStaticAndDynamicResources() {
       mimeType: 'application/json',
     },
     {
+      uri: 'ispsoft://llms.txt',
+      name: 'Agent-Native Documentation Index (llms.txt)',
+      description: 'Concise machine-readable guide to the 5-tool progressive gateway, 102 PLC tools, Zero-Trust OT safety rules, and common workflows.',
+      mimeType: 'text/markdown',
+    },
+    {
       uri: 'ispsoft://telemetry',
       name: 'MCP Server Telemetry & Quota Summary',
       description: 'Live call counts, error rate, latency stats, active simulator sessions, and storage quota.',
@@ -434,6 +513,9 @@ export function readMcpResource(uri: string): { contents: Array<{ uri: string; m
   if (uri === 'ispsoft://workspace/files') {
     const data = { storage: getWorkspaceStorageStats(), files: listAllFiles() };
     return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
+  }
+  if (uri === 'ispsoft://llms.txt') {
+    return { contents: [{ uri, mimeType: 'text/markdown', text: readLlmsIndexText() }] };
   }
   if (uri === 'ispsoft://telemetry') {
     const data = executeMcpTool('ispsoft_server_telemetry', {});
@@ -671,9 +753,75 @@ function handleSingleRpcInner(
   if (msg.method === 'ping') {
     return { status: 200, body: { jsonrpc: '2.0', id, result: {} } };
   }
+  const reqMeta = (paramsObj._meta && typeof paramsObj._meta === 'object' && !Array.isArray(paramsObj._meta)
+    ? paramsObj._meta
+    : {}) as Record<string, unknown>;
+  const rawMetaProto = reqMeta['io.modelcontextprotocol/protocolVersion'];
+  if (rawMetaProto !== undefined && (typeof rawMetaProto !== 'string' || !rawMetaProto.trim())) {
+    const message = 'Invalid params._meta["io.modelcontextprotocol/protocolVersion"]: expected non-empty string';
+    return {
+      status: 200,
+      body: {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32602,
+          message,
+          data: buildStandardizedError({
+            error_code: 'PROTOCOL_INVALID_PARAMS',
+            domain: 'MCP_PROTOCOL',
+            severity: 'ERROR',
+            message,
+            retryable: false,
+            remediation: `Pass a valid MCP protocol version string such as "${MCP_PROTOCOL_VERSION}".`,
+            recovery_actions: [
+              {
+                action: 'FIX_INPUT_PARAMETERS',
+                description: `Set params._meta["io.modelcontextprotocol/protocolVersion"] to "${MCP_PROTOCOL_VERSION}".`,
+                automated: true,
+                priority: 1,
+              },
+            ],
+            context: { rpc_code: -32602, method: msg.method },
+            request_id: ctx.requestId,
+          }),
+        },
+      },
+    };
+  }
+  const statelessRequestedVersion = typeof rawMetaProto === 'string' ? rawMetaProto.trim() : '';
+
+  if (msg.method === 'server/discover') {
+    const requestedVersion =
+      (typeof paramsObj.protocolVersion === 'string' && paramsObj.protocolVersion.trim()) ||
+      statelessRequestedVersion;
+    const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion)
+      ? requestedVersion
+      : MCP_PROTOCOL_VERSION;
+    return {
+      status: 200,
+      body: {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: negotiatedVersion,
+          supportedProtocolVersions: Array.from(SUPPORTED_PROTOCOL_VERSIONS),
+          serverInfo: buildServerInfo(),
+          capabilities: buildServerCapabilities(),
+          instructions: buildServerInstructions(),
+          cache: {
+            ttlMs: 300_000,
+            scope: 'server',
+          },
+        },
+      },
+    };
+  }
   if (msg.method === 'initialize') {
     pruneMcpSessions();
-    const requestedVersion = typeof paramsObj.protocolVersion === 'string' ? paramsObj.protocolVersion.trim() : '';
+    const requestedVersion =
+      (typeof paramsObj.protocolVersion === 'string' && paramsObj.protocolVersion.trim()) ||
+      statelessRequestedVersion;
     const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion) ? requestedVersion : MCP_PROTOCOL_VERSION;
     const newSid = ctx.mcpSessionId && mcpSessions.has(ctx.mcpSessionId) ? ctx.mcpSessionId : `mcp-${crypto.randomUUID()}`;
     mcpSessions.set(newSid, { createdAt: new Date().toISOString(), lastSeenAt: Date.now(), logLevel: 'info' });
@@ -685,18 +833,9 @@ function handleSingleRpcInner(
         id,
         result: {
           protocolVersion: negotiatedVersion,
-          capabilities: {
-            tools: { listChanged: false },
-            resources: { subscribe: false, listChanged: false },
-            prompts: { listChanged: false },
-            logging: {},
-          },
-          serverInfo: {
-            name: SERVER_NAME,
-            version: SERVER_VERSION,
-          },
-          instructions:
-            'Ultra-low-token headless Delta PLC MCP server (94 underlying tools via 5 progressive gateway tools). Use ispsoft_discover_tools to search/hydrate schemas on demand, ispsoft_invoke with fields/limit/compact for single calls, ispsoft_run_batch or ispsoft_execute_code (QuickJS-WASM) to chain multi-step compile/simulate/verify loops in one turn, and ispsoft_read_artifact to inspect spilled payloads. Direct tools/call on all 94 underlying tool names also works.',
+          capabilities: buildServerCapabilities(),
+          serverInfo: buildServerInfo(),
+          instructions: buildServerInstructions(),
         },
       },
     };
@@ -1052,7 +1191,7 @@ function handleSingleRpcInner(
           severity: 'ERROR',
           message: methodMsg,
           retryable: false,
-          remediation: 'Use supported MCP JSON-RPC methods: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get, completion/complete, logging/setLevel.',
+          remediation: 'Use supported MCP JSON-RPC methods: initialize, server/discover, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get, completion/complete, logging/setLevel.',
           recovery_actions: [
             {
               action: 'FIX_INPUT_PARAMETERS',
@@ -1080,18 +1219,25 @@ export async function handleSingleRpcAsync(
     msg &&
     typeof msg === 'object' &&
     !Array.isArray(msg) &&
+    (msg.jsonrpc === undefined || msg.jsonrpc === '2.0') &&
     msg.method === 'tools/call' &&
     msg.params &&
     typeof msg.params === 'object' &&
     !Array.isArray(msg.params)
   ) {
     const paramsObj = msg.params as Record<string, unknown>;
+    const meta = (paramsObj._meta && typeof paramsObj._meta === 'object' && !Array.isArray(paramsObj._meta)
+      ? paramsObj._meta
+      : {}) as Record<string, unknown>;
+    const rawMetaProto = meta['io.modelcontextprotocol/protocolVersion'];
+    if (rawMetaProto !== undefined && (typeof rawMetaProto !== 'string' || !rawMetaProto.trim())) {
+      return handleSingleRpc(msg, safeCtx);
+    }
     const toolName = String(paramsObj.name ?? '');
     const found = getToolDef(toolName);
     if (found?.asyncHandler) {
       const id = msg.id ?? null;
       const rawArgs = paramsObj.arguments == null ? {} : paramsObj.arguments;
-      const meta = (paramsObj._meta && typeof paramsObj._meta === 'object' ? paramsObj._meta : {}) as Record<string, unknown>;
       const idempotencyKey =
         (typeof meta.idempotency_key === 'string' && meta.idempotency_key.trim()) ||
         safeCtx.idempotencyKeyHeader ||

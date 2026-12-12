@@ -1,0 +1,59 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.seniorhwan/ispsoft-mcp",
+  "title": "Delta ISPSoft Zero-Trust OT MCP Server",
+  "description": "Zero-Trust OT MCP server for Delta ISPSoft PLCs: Soft-PLC simulator and human-gated Modbus safety.",
+  "version": "1.2.0",
+  "repository": {
+    "url": "https://github.com/seniorhwan/ispsoft-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "ispsoft-mcp",
+      "version": "1.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "ISPSOFT_WORK_DIR",
+          "description": "Host directory backing the sandboxed /workspace virtual filesystem for .isp/.ini/.mpu projects.",
+          "format": "filepath",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ISPSOFT_OT_SAFETY_DIR",
+          "description": "Server-only directory (outside /workspace) for policy, permits, kill-switch, and audit ledger.",
+          "format": "filepath",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ISPSOFT_LIVE_PLC_WRITES_ENABLED",
+          "description": "Set to 'true' with signing secret and human approver keys to allow gated live Modbus writes.",
+          "format": "boolean",
+          "default": "false",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ISPSOFT_PERMIT_SIGNING_SECRET",
+          "description": "Server-only HMAC-SHA256 secret (>= 32 chars) signing single-use human-approved write permits.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ISPSOFT_ALLOWED_PLC_HOSTS",
+          "description": "Comma-separated allowlist of permitted PLC IPv4 hosts or CIDR subnets (defaults to loopback).",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

@@ -4,16 +4,17 @@
 
 [![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![MCP Protocol](https://img.shields.io/badge/MCP-2025--03--26-purple.svg)](https://modelcontextprotocol.io)
+[![MCP Protocol](https://img.shields.io/badge/MCP-2026--07--28-purple.svg)](https://modelcontextprotocol.io)
 [![Gateway Token Savings](https://img.shields.io/badge/Schema%20Tokens-96.1%25%20Saved-orange.svg)](#progressive-5-tool-gateway)
 
-> **Why this exists:** No factory owner or senior PLC engineer will let an unvalidated LLM write to a live controller where one hallucinated instruction halts a line or injures a worker. `ispsoft-mcp` enforces **deterministic, server-side Zero-Trust OT safety** (not prompt instructions) alongside a **5-tool progressive MCP gateway** that exposes 102 Delta ISPSoft capabilities in ~1,015 tokens instead of ~26,192.
+> **Why this exists:** No factory owner or senior PLC engineer will let an unvalidated LLM write to a live controller where one hallucinated instruction halts a line or injures a worker. `ispsoft-mcp` enforces **deterministic, server-side Zero-Trust OT safety** (not prompt instructions) alongside a **5-tool progressive MCP gateway** that exposes 102 Delta ISPSoft capabilities in ~1,015 tokens instead of ~26,192—with dual-mode **MCP `2026-07-28`** support (`server/discover` + backward-compatible `initialize`), official **MCP Registry** packaging (`server.json`), and a bundled **Agent Skill (`SKILL.md`)**.
 
 | Metric | Verified Result |
 | --- | --- |
 | **Upfront Tool Context** | **5 gateway tools (~1,015 tokens)** vs. 102 raw tools (~26,192 tokens) — **96.12% saved** |
+| **MCP Spec & Distribution** | **Dual-mode `2026-07-28`** (`2024-11-05`–`2026-07-28`), `server.json` Registry manifest, `llms.txt`, `SKILL.md` |
 | **Default Live-Write Posture** | **Read-only + Deny-by-default allowlist** — 0 live writes without an out-of-band human-signed single-use permit |
-| **Verification Suite** | **60 automated tests** + **OT architecture boundary linter** + **0.2s live loopback demo** |
+| **Verification Suite** | **66 automated tests** + **6-rule OT & `stdout` boundary linter** + **0.2s live loopback demo** |
 | **Runtime Footprint** | Only **2 runtime dependencies** (`express`, `quickjs-emscripten`), pure Node.js Modbus TCP & Soft-PLC |
 
 ---
@@ -149,7 +150,15 @@ npm run dev
 }
 ```
 
-### 3. Out-of-Band Human Approval Flow (When Enabling Live Writes)
+### 3. Test With 3 Prompts Right Away (Zero Hardware Needed)
+
+Once connected in Claude Desktop, Cursor, or VS Code, try any of these three natural-language prompts against the seeded `/workspace/sample_es2.isp` project:
+
+1. **Audit & Soft-PLC Simulation:** *"Inspect `/workspace/sample_es2.isp`, run static checks, simulate it for 20 scans, and summarize scan health."*
+2. **Author & Verify Safe Ladder Logic:** *"Add a latched pump motor rung with an E-Stop interlock on `X1` in a copy of `/workspace/sample_es2.isp`, then prove in the Soft-PLC that `Y0` drops immediately when `X1` opens."*
+3. **Verify Zero-Trust OT Protection:** *"Check `ispsoft_safety_status` and explain why a direct live Modbus write to `D202` is blocked until a human signs a permit out-of-band."*
+
+### 4. Out-of-Band Human Approval Flow (When Enabling Live Writes)
 
 Live PLC writes stay disabled by default. To enable human-gated live writes on a controlled OT segment, configure separate server environment variables (see `.env.example`):
 
@@ -233,14 +242,42 @@ Senior PLC engineers deserve straight answers:
 
 ---
 
+## Debugging With MCP Inspector & Troubleshooting
+
+Test tools, resources, prompts, and protocol responses interactively with the official **MCP Inspector**:
+
+```bash
+npm run inspect       # Builds dist/ and launches @modelcontextprotocol/inspector over stdio
+npm run inspect:http  # Launches MCP Inspector UI (connect to http://localhost:3000/mcp)
+```
+
+| Symptom | Cause & Fix |
+| --- | --- |
+| **Host fails to connect over `stdio`** | Verify Node.js `>= 20.0.0`, run `npm run build` first, and pass an **absolute path** to `dist/stdio.js` (use `\\` or `/` on Windows). |
+| **JSON parse errors in client logs** | `stdout` is strictly reserved for JSON-RPC frames. `npm run lint` enforces Rule 6 (`STDIO_STDOUT_HYGIENE`) so runtime modules never call `console.log()`; check any custom wrapper scripts for stray `echo` output. |
+| **Live PLC write returns `LIVE_PLC_WRITE_BLOCKED` or `VOR_ADDRESS_NOT_ALLOWLISTED`** | Working as designed—live writes default to read-only and empty allowlist `[]`. Set `ISPSOFT_LIVE_PLC_WRITES_ENABLED=true`, `ISPSOFT_PERMIT_SIGNING_SECRET` (≥32 chars), `ISPSOFT_HUMAN_APPROVER_KEYS`, and an explicit allowlist via `PUT /api/safety/policy`. |
+
+---
+
+## Agent Skill, `llms.txt` & Official MCP Registry
+
+`ispsoft-mcp` ships built-in agent-native guidance following the official MCP `2026-07-28` ecosystem patterns:
+
+- **Agent-Native Index (`llms.txt`):** Available at repo root (`llms.txt`), HTTP `GET /llms.txt`, and MCP resource `ispsoft://llms.txt` (alongside `GET /.well-known/mcp/server-card.json`).
+- **Portable Agent Skill (`skills/delta-ispsoft-plc/`):** Drop `skills/delta-ispsoft-plc/` into Claude Code, Cursor, or any Agent Skills-compatible host so your AI assistant automatically applies Delta octal `X`/`Y` addressing, Soft-PLC verification loops, and Zero-Trust OT proposal workflows.
+- **Official MCP Registry Manifest (`server.json`):** Pre-configured against `https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json` with matching `package.json#mcpName` ownership verification (`io.github.seniorhwan/ispsoft-mcp` — update to your GitHub namespace before publishing).
+
+---
+
 ## Development, Testing & Verification
 
 ```bash
 npm install
 npm run build        # Compile TypeScript -> dist/
-npm run lint         # tsc --noEmit + OT Architecture Boundary Linter (5 invariant rules)
-npm test             # Run all 8 test suites (60 unit, integration & concurrency tests)
+npm run lint         # tsc --noEmit + OT & stdout Boundary Linter (6 invariant rules)
+npm test             # Run all 9 test suites (66 unit, protocol, purity & concurrency tests)
 npm run demo         # Run 60-second Zero-Trust OT & token-economics live proof
+npm run inspect      # Open interactive MCP Inspector against dist/stdio.js
 npm pack --dry-run   # Inspect clean npm publish tarball
 ```
 
@@ -248,11 +285,12 @@ npm pack --dry-run   # Inspect clean npm publish tarball
 
 ## GitHub & MCP Registry Launch Checklist
 
-When pushing this repository to GitHub, set these metadata fields so engineers and MCP directories can actually find it:
+When pushing this repository to GitHub, set these metadata fields so engineers and MCP directories can find it fast:
 
 - **GitHub Description:** `Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH) — 5-tool progressive gateway (96% fewer tokens), Soft-PLC simulator, and human-permit-gated Modbus TCP safety plane.`
 - **GitHub Topics:** `mcp`, `mcp-server`, `model-context-protocol`, `plc`, `delta-plc`, `ispsoft`, `modbus-tcp`, `iec-61131-3`, `ot-security`, `industrial-automation`, `soft-plc`, `zero-trust`
-- **Publish to npm:** `npm publish` (runs `prepublishOnly`: build + boundary lint + all 60 tests automatically)
+- **Publish to npm:** `npm publish` (runs `prepublishOnly`: build + 6-rule boundary lint + all 66 tests automatically)
+- **Publish to Official MCP Registry:** Update `name` in `server.json` and `mcpName` in `package.json` if needed, then run `mcp-publisher publish`.
 - **Submit to Directories:** Smithery, Glama, PulseMCP, `awesome-mcp-servers`, and share the 0.2s `npm run demo` output on `r/PLC` and Hacker News (`Show HN: Zero-Trust OT Safety Plane for AI + Delta PLCs`).
 
 ## License

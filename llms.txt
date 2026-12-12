@@ -1,0 +1,39 @@
+# ispsoft-mcp — Delta ISPSoft Zero-Trust OT MCP Server
+
+> Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH). Exposes 102 PLC authoring, Soft-PLC simulation, formal verification, and human-permit-gated Modbus TCP tools through a 5-tool progressive gateway (~96.12% upfront schema token reduction).
+
+## Protocol & Discovery
+- **MCP Protocol**: Dual-mode `2026-07-28` (`server/discover`, per-request `_meta`) + backward-compatible `initialize` (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`)
+- **Transports**: `stdio` (`npx -y ispsoft-mcp`) and Streamable HTTP (`POST /mcp`, `GET /mcp` SSE)
+- **Server Card**: `GET /.well-known/mcp/server-card.json`
+- **MCP Registry Manifest**: `server.json` (`io.github.seniorhwan/ispsoft-mcp`)
+- **Portable Agent Skill**: `skills/delta-ispsoft-plc/SKILL.md`
+
+## The 5 Progressive Gateway Tools (Default `tools/list`)
+1. `ispsoft_discover_tools` — Search all 102 underlying PLC tools by keyword/toolset and hydrate JSON schemas on demand.
+2. `ispsoft_invoke` — Call any underlying PLC tool with field projection (`fields`), pagination (`limit`/`offset`), and compact output.
+3. `ispsoft_run_batch` — Chain multi-step PLC pipelines (`$step` references + `when` guards) in one turn without round-tripping intermediate JSON.
+4. `ispsoft_execute_code` — Run deterministic multi-step engineering loops inside a sandboxed QuickJS WebAssembly runtime.
+5. `ispsoft_read_artifact` — Page through large responses automatically spilled to `/workspace/.mcp_artifacts/`.
+
+## High-Value MCP Resources (`resources/read`)
+- `ispsoft://llms.txt` — This agent-native index
+- `ispsoft://workspace/files` — All `.isp`, `.ini`, `.mpu` files and workspace quota
+- `ispsoft://models` — Supported Delta PLC models (DVP-ES2/SS2/SA2/SX2/SE/EX2/EH3/SV2, AS228T/AS300, AH500)
+- `ispsoft://reference/instructions` — DVP/AS/AH instruction catalog
+- `ispsoft://reference/special-devices` — Special relays & registers (`M1000+`/`D1000+`, `SM*`/`SR*`)
+- `ispsoft://library/standard-fbs` — 7 verified IEC 61131-3 Function Blocks
+- `ispsoft://projects/{name}/overview` — Structural overview of any `.isp` project
+
+## Non-Negotiable Zero-Trust OT Safety Rules
+- **Read-Only by Default**: Live Modbus TCP writes are disabled (`ISPSOFT_LIVE_PLC_WRITES_ENABLED` defaults to `false`).
+- **Deny-by-Default Allowlist**: Writable PLC addresses default to `[]`; safety-critical tags (`EStop`, `Safety`, `Interlock`, `Trip`, `SIS`) and physical inputs (`X*`) are unconditionally blocked.
+- **No AI Self-Approval**: AI agents can call `ispsoft_propose_live_change` (which runs live-hydrated Shadow-Twin pre-flight checks) and `ispsoft_safety_status`, but CANNOT approve proposals, update policy, or release the kill-switch.
+- **Human Out-of-Band Sign-Off**: A human engineer approves proposals via `POST /api/safety/proposals/:id/approve` (using an independent human operator credential) to mint a single-use HMAC-SHA256 `permit_token`.
+- **Freeze-First Watchdog**: If a monitored fault bit trips after a live write, the server engages the plant kill-switch (`FREEZE_AND_ALERT`) instead of blindly writing back to a faulted machine.
+
+## Recommended First-Turn Workflow
+1. Read `ispsoft://workspace/files` (or call `ispsoft_invoke` on `ispsoft_manage_workspace_files` with `action: "list"`) to see available `.isp` projects (seeded with `/workspace/sample_es2.isp` and `/workspace/sample_as228t.isp`).
+2. Use `ispsoft_discover_tools` with a concise query (e.g. `"simulate diagnostics"`, `"edit ladder"`, `"modbus safety"`) before guessing parameter names.
+3. For multi-step compile -> simulate -> diagnose loops, prefer `ispsoft_run_batch` or `ispsoft_execute_code` to stay fast and low-token.
+4. Always run `ispsoft_static_check_and_compile` and Soft-PLC verification before recommending any field deployment.

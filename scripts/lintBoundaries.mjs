@@ -140,6 +140,39 @@ for (const file of allRuntimeFiles) {
   }
 }
 
+// Rule 6: STDIO stdout hygiene — runtime library modules and stdio.ts must NEVER call
+// console.log/info/debug/dir/table or stray process.stdout.write (corrupts JSON-RPC stream)
+{
+  const runtimeLibFiles = collectTsFiles('src/ispsoft');
+  const STDOUT_POLLUTION_RE = /\bconsole\.(log|info|debug|dir|table)\s*\(|\bprocess\.stdout\.write\s*\(/;
+  for (const file of runtimeLibFiles) {
+    const clean = stripComments(readRel(file));
+    if (STDOUT_POLLUTION_RE.test(clean)) {
+      addViolation(
+        'STDIO_STDOUT_HYGIENE',
+        file,
+        'Runtime module writes to stdout (console.log/info/debug or process.stdout.write), which corrupts MCP stdio framing. Use console.error() for diagnostics.',
+      );
+    }
+  }
+  const stdioClean = stripComments(readRel('stdio.ts'));
+  if (/\bconsole\.(log|info|debug|dir|table)\s*\(/.test(stdioClean)) {
+    addViolation(
+      'STDIO_STDOUT_HYGIENE',
+      'stdio.ts',
+      'stdio.ts must never call console.log/info/debug/dir/table; write diagnostics to stderr only.',
+    );
+  }
+  const stdoutWrites = stdioClean.match(/\bprocess\.stdout\.write\s*\(/g) ?? [];
+  if (stdoutWrites.length > 1) {
+    addViolation(
+      'STDIO_STDOUT_HYGIENE',
+      'stdio.ts',
+      `stdio.ts should have exactly 1 centralized process.stdout.write() frame writer (found ${stdoutWrites.length}).`,
+    );
+  }
+}
+
 if (violations.length > 0) {
   console.error(`\nOT Architecture Boundary Lint FAILED (${violations.length} violation(s)):`);
   for (const v of violations) {
@@ -148,4 +181,4 @@ if (violations.length > 0) {
   process.exit(1);
 }
 
-console.log(`OT Architecture Boundary Lint PASSED (${allRuntimeFiles.length} runtime files verified, 5 invariant rules).`);
+console.log(`OT Architecture Boundary Lint PASSED (${allRuntimeFiles.length} runtime files verified, 6 invariant rules).`);

@@ -14,9 +14,14 @@ import {
   MCP_PROTOCOL_VERSION,
   SERVER_NAME,
   SERVER_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  buildServerCapabilities,
+  buildServerInfo,
+  buildServerInstructions,
   handleSingleRpcAsync,
   mcpSessions,
   pruneMcpSessions,
+  readLlmsIndexText,
 } from './src/ispsoft/mcpServer.js';
 import {
   executeEmergencyRollbackLastWrite,
@@ -121,7 +126,9 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
   if (
     req.path === '/' ||
+    req.path === '/llms.txt' ||
     req.path === '/.well-known/mcp.json' ||
+    req.path === '/.well-known/mcp/server-card.json' ||
     req.path === '/api/health' ||
     req.path === '/api/ready' ||
     (!req.path.startsWith('/mcp') && !req.path.startsWith('/api/'))
@@ -272,6 +279,8 @@ function buildServerManifest(req: Request) {
       mcp_http: mcpUrl,
       mcp_http_full_catalog: `${mcpUrl}?mode=full`,
       mcp_discovery: '/.well-known/mcp.json',
+      mcp_server_card: '/.well-known/mcp/server-card.json',
+      llms_txt: '/llms.txt',
       health: '/api/health',
       ready: '/api/ready',
       metrics: '/api/metrics',
@@ -301,15 +310,11 @@ function buildServerManifest(req: Request) {
       },
       local_stdio: {
         command: 'npx',
-        args: ['--yes', 'tsx', 'stdio.ts'],
+        args: ['-y', 'ispsoft-mcp'],
       },
     },
-    capabilities: {
-      tools: { listChanged: false },
-      resources: { subscribe: false, listChanged: false },
-      prompts: { listChanged: false },
-      logging: {},
-    },
+    capabilities: buildServerCapabilities(),
+    supportedProtocolVersions: Array.from(SUPPORTED_PROTOCOL_VERSIONS),
     toolMode: activeMode,
     exposedToolCount: exposedTools.length,
     toolCount: MCP_TOOLS.length,
@@ -323,6 +328,25 @@ function buildServerManifest(req: Request) {
 
 app.get('/', (req: Request, res: Response) => {
   res.json(buildServerManifest(req));
+});
+
+app.get('/llms.txt', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+  res.send(readLlmsIndexText());
+});
+
+app.get('/.well-known/mcp/server-card.json', (req: Request, res: Response) => {
+  const manifest = buildServerManifest(req);
+  res.json({
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    supportedProtocolVersions: Array.from(SUPPORTED_PROTOCOL_VERSIONS),
+    serverInfo: buildServerInfo(),
+    capabilities: buildServerCapabilities(),
+    instructions: buildServerInstructions(),
+    transports: manifest.transports,
+    endpoints: manifest.endpoints,
+    tokenOptimization: manifest.tokenOptimization,
+  });
 });
 
 const MAX_SSE_CLIENTS = 64;
@@ -423,7 +447,9 @@ app.post('/mcp', async (req: Request, res: Response) => {
   const idemHeader = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
   const mcpSessionId = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '';
 
-  res.setHeader('Mcp-Protocol-Version', MCP_PROTOCOL_VERSION);
+  const reqProtoHeader = typeof req.headers['mcp-protocol-version'] === 'string' ? req.headers['mcp-protocol-version'].trim() : '';
+  const negotiatedHeaderVersion = SUPPORTED_PROTOCOL_VERSIONS.has(reqProtoHeader) ? reqProtoHeader : MCP_PROTOCOL_VERSION;
+  res.setHeader('Mcp-Protocol-Version', negotiatedHeaderVersion);
   if (mcpSessionId && mcpSessions.has(mcpSessionId)) {
     mcpSessions.get(mcpSessionId)!.lastSeenAt = Date.now();
     res.setHeader('Mcp-Session-Id', mcpSessionId);
