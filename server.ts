@@ -43,6 +43,7 @@ import {
   updatePlantSafetyPolicy,
   verifyOtAuditChain,
 } from './src/ispsoft/otSafetyControlPlane.js';
+import { generateProjectPdfBuffer } from './src/ispsoft/projectPdfExporter.js';
 import { subscribeSimEvents } from './src/ispsoft/simEvents.js';
 import {
   listSimulatorSessions,
@@ -285,6 +286,8 @@ function buildServerManifest(req: Request) {
       ready: '/api/ready',
       metrics: '/api/metrics',
       tools: '/api/tools',
+      project_pdf: '/api/projects/pdf?path=/workspace/sample_es2.isp',
+      project_download: '/api/projects/download?path=/workspace/sample_es2.isp',
       error_schema: '/api/schemas/error',
       safety_status: '/api/safety/status',
       safety_proposals: '/api/safety/proposals',
@@ -715,6 +718,18 @@ app.post('/api/projects/upload', (req: Request, res: Response) => {
   }
 });
 
+function inferDownloadContentType(filePath: string): string {
+  const ext = path.posix.extname(filePath).toLowerCase();
+  if (ext === '.pdf') return 'application/pdf';
+  if (ext === '.html' || ext === '.htm') return 'text/html; charset=utf-8';
+  if (ext === '.csv') return 'text/csv; charset=utf-8';
+  if (ext === '.json') return 'application/json; charset=utf-8';
+  if (ext === '.md') return 'text/markdown; charset=utf-8';
+  if (ext === '.xml') return 'application/xml; charset=utf-8';
+  if (ext === '.txt' || ext === '.st' || ext === '.il') return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
+
 app.get('/api/projects/download', (req: Request, res: Response) => {
   const reqId = String(res.locals.requestId ?? '');
   try {
@@ -722,13 +737,69 @@ app.get('/api/projects/download', (req: Request, res: Response) => {
     const norm = normalizeVirtualPath(filePath);
     const data = readFileBuffer(norm);
     const safeFilename = path.posix.basename(norm).replace(/["\r\n\\]/g, '_');
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    const inline = req.query.inline === '1' || req.query.inline === 'true';
+    res.setHeader('Content-Type', inferDownloadContentType(norm));
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeFilename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(data);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const classified = classifyToolError({ error_code: 'NOT_FOUND', error: msg }, { request_id: reqId });
     res.status(404).json({
+      success: false,
+      error_code: classified.error_code,
+      retryable: false,
+      error: msg,
+      remediation: classified.remediation,
+      recovery_actions: classified.recovery_actions,
+      error_detail: classified.error_detail,
+    });
+  }
+});
+
+app.get('/api/projects/pdf', (req: Request, res: Response) => {
+  const reqId = String(res.locals.requestId ?? '');
+  try {
+    const filePath = String(req.query.path ?? '');
+    if (!filePath.trim()) {
+      const classified = classifyToolError(
+        { status: 'VALIDATION_ERROR', error: 'Query parameter "path" (e.g. /workspace/sample_es2.isp) is required' },
+        { request_id: reqId },
+      );
+      res.status(400).json({
+        success: false,
+        error_code: classified.error_code,
+        retryable: false,
+        error: classified.error_detail.message,
+        remediation: classified.remediation,
+        recovery_actions: classified.recovery_actions,
+        error_detail: classified.error_detail,
+      });
+      return;
+    }
+    const generated = generateProjectPdfBuffer(filePath, {
+      title: typeof req.query.title === 'string' ? req.query.title : undefined,
+      author: typeof req.query.author === 'string' ? req.query.author : undefined,
+      plant_area: typeof req.query.plant_area === 'string' ? req.query.plant_area : undefined,
+      include_il_footer: req.query.include_il_footer !== '0' && req.query.include_il_footer !== 'false',
+      include_static_audit: req.query.include_static_audit !== '0' && req.query.include_static_audit !== 'false',
+    });
+    const safeFilename = `${generated.project_name.replace(/[^A-Za-z0-9_.-]+/g, '_') || 'project'}_documentation.pdf`;
+    const inline = req.query.inline === '1' || req.query.inline === 'true';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeFilename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-PDF-Page-Count', String(generated.page_count));
+    res.setHeader('X-PDF-SHA256', generated.sha256);
+    res.send(generated.bytes);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isNotFound = /not found|enoent/i.test(msg);
+    const classified = classifyToolError(
+      { error_code: isNotFound ? 'NOT_FOUND' : 'VALIDATION_ERROR', error: msg },
+      { request_id: reqId },
+    );
+    res.status(isNotFound ? 404 : 400).json({
       success: false,
       error_code: classified.error_code,
       retryable: false,

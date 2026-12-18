@@ -7,15 +7,15 @@
 [![MCP Protocol](https://img.shields.io/badge/MCP-2026--07--28-purple.svg)](https://modelcontextprotocol.io)
 [![Gateway Token Savings](https://img.shields.io/badge/Schema%20Tokens-96.1%25%20Saved-orange.svg)](#progressive-5-tool-gateway)
 
-> **Why this exists:** No factory owner or senior PLC engineer will let an unvalidated LLM write to a live controller where one hallucinated instruction halts a line or injures a worker. `ispsoft-mcp` enforces **deterministic, server-side Zero-Trust OT safety** (not prompt instructions) alongside a **5-tool progressive MCP gateway** that exposes 102 Delta ISPSoft capabilities in ~1,015 tokens instead of ~26,192—with dual-mode **MCP `2026-07-28`** support (`server/discover` + backward-compatible `initialize`), official **MCP Registry** packaging (`server.json`), and a bundled **Agent Skill (`SKILL.md`)**.
+> **Why this exists:** No factory owner or senior PLC engineer will let an unvalidated LLM write to a live controller where one hallucinated instruction halts a line or injures a worker. `ispsoft-mcp` enforces **deterministic, server-side Zero-Trust OT safety** (not prompt instructions) alongside a **5-tool progressive MCP gateway** that exposes 103 Delta ISPSoft capabilities in ~1,015 tokens instead of ~26,500—with dual-mode **MCP `2026-07-28`** support (`server/discover` + backward-compatible `initialize`), official **MCP Registry** packaging (`server.json`), software-rendered **vector PLC PDF dossiers**, and a bundled **Agent Skill (`SKILL.md`)**.
 
 | Metric | Verified Result |
 | --- | --- |
-| **Upfront Tool Context** | **5 gateway tools (~1,015 tokens)** vs. 102 raw tools (~26,192 tokens) — **96.12% saved** |
+| **Upfront Tool Context** | **5 gateway tools (~1,015 tokens)** vs. 103 raw tools (~26,500 tokens) — **96%+ saved** |
 | **MCP Spec & Distribution** | **Dual-mode `2026-07-28`** (`2024-11-05`–`2026-07-28`), `server.json` Registry manifest, `llms.txt`, `SKILL.md` |
 | **Default Live-Write Posture** | **Read-only + Deny-by-default allowlist** — 0 live writes without an out-of-band human-signed single-use permit |
-| **Verification Suite** | **66 automated tests** + **6-rule OT & `stdout` boundary linter** + **0.2s live loopback demo** |
-| **Runtime Footprint** | Only **2 runtime dependencies** (`express`, `quickjs-emscripten`), pure Node.js Modbus TCP & Soft-PLC |
+| **Verification Suite** | **70+ automated tests** + **6-rule OT & `stdout` boundary linter** + **0.2s live loopback demo** |
+| **Runtime Footprint** | Only **2 runtime dependencies** (`express`, `quickjs-emscripten`), pure Node.js Modbus TCP, Soft-PLC & vector PDF 1.4 |
 
 ---
 
@@ -196,9 +196,9 @@ export ISPSOFT_HUMAN_APPROVER_KEYS="alice:alice-secret,bob:bob-secret"
 
 ## Progressive 5-Tool Gateway
 
-Instead of dumping 102 verbose tool schemas (~26,192 tokens) into every LLM prompt, `ispsoft-mcp` defaults to a **5-tool progressive gateway** (~1,015 tokens, **96.12% reduction**):
+Instead of dumping 103 verbose tool schemas (~26,500 tokens) into every LLM prompt, `ispsoft-mcp` defaults to a **5-tool progressive gateway** (~1,015 tokens, **96%+ reduction**):
 
-1. `ispsoft_discover_tools` — BM25 search + on-demand schema hydration across all 102 tools.
+1. `ispsoft_discover_tools` — BM25 search + on-demand schema hydration across all 103 tools.
 2. `ispsoft_invoke` — Invoke any tool with field projection and soft response-token caps.
 3. `ispsoft_run_batch` — Chain multi-step PLC workflows server-side (`$step` references + conditional guards).
 4. `ispsoft_execute_code` — QuickJS WebAssembly sandbox for deterministic multi-step PLC analysis.
@@ -208,7 +208,7 @@ Need the full raw catalog or a scoped role profile? Pass `?mode=full` or `?mode=
 
 ---
 
-## Full Capabilities (102 Tools)
+## Full Capabilities (103 Tools)
 
 <details>
 <summary><strong>Click to expand all 5 engineering domains (DVP / AS / AH series)</strong></summary>
@@ -223,8 +223,9 @@ Need the full raw catalog or a scoped role profile? Pass `?mode=full` or `?mode=
    - `HWCONFIG` CPU/serial/Ethernet/extension modules (`DVP08XM`, `DVP04AD-E2`, `AS04AD`, etc.), retentive memory ranges (`WARM_RESET`), startup device init tables, PLC Link / Data Exchange, and DVP/AS/AH Modbus PDU planners.
 3. **Headless Soft-PLC Simulator, Virtual Plant Twin & Formal Verification**
    - Scan-cycle execution, breakpoints, watch tables, online hot-edit, BFM/CR special I/O simulation, interrupts, trace analytics, closed-loop plant physics, fault injection, logic coverage, double-coil static proofs, adversarial fault fuzzing, and portable `.fat.json` Factory Acceptance Tests.
-4. **Commissioning, Migration & Standards Exchange**
-   - Atomic project transactions with OCC `expected_content_hash` + backup/rollback, `.mpu` import/export, **PLCopen XML (TC6 2.01)**, CSV symbol/comment exchange, `DVP <-> AS <-> AH` model migration, DOPSoft/Ignition HMI tag exports (with CSV formula guard), and HTML/Markdown commissioning handover packs.
+4. **Commissioning, Software-Rendered PDF Dossiers, Migration & Standards Exchange**
+   - **Complete PLC Engineering PDF Dossiers (`ispsoft_export_project_pdf`)**: Zero-dependency pure-Node vector PDF 1.4 binder with cover page, auto-numbered TOC, software-rendered IEC 61131-3 **vector Ladder Diagrams** (rails, contacts, OR branches, coils, instruction boxes), ST/IL/SFC/FBD code, global/local variables, DUTs, device comments, cross-references, HWCONFIG, Modbus map, and static audit. Downloadable via workspace file (`/workspace/reports/*.pdf`), MCP binary blob resource (`ispsoft://projects/{name}/documentation.pdf`), or HTTP (`GET /api/projects/pdf?path=...`).
+   - Atomic project transactions with OCC `expected_content_hash` + backup/rollback, `.mpu` import/export, **PLCopen XML (TC6 2.01)**, CSV symbol/comment exchange, `DVP <-> AS <-> AH` model migration, DOPSoft/Ignition HMI tag exports (with CSV formula guard), and HTML/PDF/Markdown commissioning handover packs.
 5. **Zero-Trust OT Safety Control Plane & Live Modbus TCP**
    - Pure-Node Modbus TCP client & loopback Soft-PLC Modbus slave, deny-by-default NAMUR VoR policy, live-hydrated Shadow-Twin verifier (`LIVE_HYDRATED` vs `ISOLATED_LOGIC_ONLY`), two-person dual-key approval with credential anti-spoofing, freeze-first fault watchdog, persistent kill-switch, local SHA-256 hash-chained audit ledger, and MOC compliance dossier export.
 

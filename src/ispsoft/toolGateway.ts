@@ -69,6 +69,7 @@ export function classifyToolDomain(tool: { name: string; category?: string }): T
   }
   if (
     n.includes('commissioning') ||
+    n.includes('project_pdf') ||
     n.includes('hmi_tags') ||
     n.includes('plcopen') ||
     n.includes('iec_st') ||

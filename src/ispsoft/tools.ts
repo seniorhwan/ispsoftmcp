@@ -91,6 +91,11 @@ import {
 } from './limits.js';
 import { ENTRY_NAME } from './mpuCodec.js';
 import { packPackage, unpackPackage } from './packages.js';
+import {
+  ALL_PDF_SECTIONS,
+  PdfSectionId,
+  exportProjectDocumentationPdf,
+} from './projectPdfExporter.js';
 import { lookupDeltaReference } from './referenceCatalog.js';
 import {
   FbdDiagram,
@@ -5259,6 +5264,11 @@ export const MCP_TOOLS: McpToolDef[] = [
           default: true,
           description: 'Run deep static proofs and adversarial fuzzing before sealing the handover certificate',
         },
+        include_pdf_dossier: {
+          type: 'boolean',
+          default: true,
+          description: 'Also generate and bundle the software-rendered vector PLC Engineering PDF Dossier (Ladder Diagrams, variables, HWCONFIG, Modbus map, audit)',
+        },
       },
     },
     handler: (args) => {
@@ -5275,7 +5285,91 @@ export const MCP_TOOLS: McpToolDef[] = [
           output_dir: typeof args.output_dir === 'string' ? args.output_dir : undefined,
           static_proof: staticProof,
           fuzz_report: fuzzReport,
+          include_pdf_dossier: args.include_pdf_dossier !== false,
         }) as unknown as Record<string, unknown>;
+      } catch (e) {
+        return { success: false, error: errMsg(e) };
+      }
+    },
+  },
+  {
+    name: 'ispsoft_export_project_pdf',
+    description: 'Export a complete, software-rendered PLC Engineering Documentation PDF binder directly from a Delta ISPSoft .isp file: cover page, auto-numbered Table of Contents, task schedule, native IEC 61131-3 vector Ladder Diagrams (rails, contacts, OR branches, coils, instruction boxes), ST/IL/SFC/FBD code, global/local variables, DUTs, device comments, Read/Write cross-reference, HWCONFIG I/O slots, retain zones, init values, Modbus register map, static formal audit, and Zero-Trust OT safety posture. Saves to /workspace/reports/*.pdf and returns workspace path, MCP binary resource URI (ispsoft://projects/{name}/documentation.pdf), HTTP download URL, and optional base64.',
+    category: 'HMI/SCADA & Commissioning Handover',
+    annotations: {
+      title: 'Export Project Documentation PDF',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['project_path'],
+      properties: {
+        project_path: { type: 'string', description: 'Workspace .isp project path (e.g. /workspace/sample_es2.isp)' },
+        output_path: { type: 'string', description: 'Optional /workspace/.../*.pdf output path (defaults to /workspace/reports/<project>_documentation.pdf)' },
+        title: { type: 'string', description: 'Optional custom engineering binder cover title' },
+        author: { type: 'string', description: 'Optional engineer or organization name on cover page' },
+        plant_area: { type: 'string', description: 'Optional plant unit/area label on cover page' },
+        sections: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: ['overview', 'logic', 'variables', 'hardware_comms', 'audit_safety'],
+          },
+          description: 'Subset of sections to render (defaults to all 5 sections)',
+        },
+        include_il_footer: {
+          type: 'boolean',
+          default: true,
+          description: 'Show compact IL instruction footnote underneath each vector Ladder Diagram rung',
+        },
+        include_static_audit: {
+          type: 'boolean',
+          default: true,
+          description: 'Run deep static formal proof checks and include findings in Section 5',
+        },
+        include_base64: {
+          type: 'boolean',
+          default: false,
+          description: 'Include base64-encoded PDF bytes directly in tool JSON response (when within payload budget)',
+        },
+        overwrite: {
+          type: 'boolean',
+          default: true,
+          description: 'Overwrite existing output PDF file if present (default true)',
+        },
+      },
+    },
+    handler: (args) => {
+      try {
+        const rawSections = Array.isArray(args.sections)
+          ? (args.sections.map(String).filter((s): s is PdfSectionId => ALL_PDF_SECTIONS.includes(s as PdfSectionId)))
+          : undefined;
+        const wantBase64 = Boolean(args.include_base64);
+        const res = exportProjectDocumentationPdf({
+          project_path: String(args.project_path ?? ''),
+          output_path: typeof args.output_path === 'string' ? args.output_path : undefined,
+          title: typeof args.title === 'string' ? args.title : undefined,
+          author: typeof args.author === 'string' ? args.author : undefined,
+          plant_area: typeof args.plant_area === 'string' ? args.plant_area : undefined,
+          sections: rawSections && rawSections.length > 0 ? rawSections : undefined,
+          include_il_footer: args.include_il_footer !== false,
+          include_static_audit: args.include_static_audit !== false,
+          include_base64: wantBase64,
+          overwrite: args.overwrite !== false,
+        });
+        // Prevent budgetPayload from truncating a large base64 PDF into invalid base64
+        if (wantBase64 && res.pdf_base64 && res.pdf_base64.length > MAX_ITEM_CHARS - 2048) {
+          const { pdf_base64: _omitted, ...rest } = res;
+          return {
+            ...rest,
+            pdf_base64_omitted: true,
+            pdf_base64_omitted_reason: `PDF base64 (${res.pdf_base64.length} chars) exceeds single-tool item budget (${MAX_ITEM_CHARS} chars). Download lossless PDF via resources/read (${res.mcp_resource_uri}), HTTP (${res.download_url}), or chunked ispsoft_manage_workspace_files(action="download_base64", path="${res.pdf_path}").`,
+          };
+        }
+        return res as unknown as Record<string, unknown>;
       } catch (e) {
         return { success: false, error: errMsg(e) };
       }
@@ -5756,7 +5850,7 @@ export function getToolsForMode(modeOverride?: string, toolsetsOverride?: string
         annotations,
       }));
   }
-  // mode === 'full': all 102 tools with compressed schemas to save ~30% even in full mode
+  // mode === 'full': all 103 tools with compressed schemas to save ~30% even in full mode
   return all.map(({ name, description, inputSchema, annotations }) => ({
     name,
     description: GATEWAY_TOOL_NAMES.has(name) ? description : compressDescription(description, 110),

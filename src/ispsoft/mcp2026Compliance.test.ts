@@ -18,7 +18,7 @@ import { resetWorkspaceMemoryCacheForTests, seedDefaultWorkspace } from './works
 
 const ROOT = process.cwd();
 
-test('MCP 2026-07-28 initialize negotiates all supported versions, returns enriched serverInfo, and dynamic 102-tool instructions', () => {
+test('MCP 2026-07-28 initialize negotiates all supported versions, returns enriched serverInfo, and dynamic 103-tool instructions', () => {
   assert.equal(MCP_PROTOCOL_VERSION, '2026-07-28');
   for (const ver of ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']) {
     assert.ok(SUPPORTED_PROTOCOL_VERSIONS.has(ver));

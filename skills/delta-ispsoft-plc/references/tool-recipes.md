@@ -43,3 +43,25 @@ try {
   call('ispsoft_sim_control', { session_id: sim.session_id, action: 'CLOSE' });
 }
 ```
+
+## Recipe 4: Export & Download Complete PLC Engineering PDF Dossier
+Generate a multi-section PDF with software-rendered vector Ladder Diagrams, variables, cross-references, HWCONFIG, Modbus map, and static audit:
+
+```json
+{
+  "tool": "ispsoft_invoke",
+  "arguments": {
+    "tool": "ispsoft_export_project_pdf",
+    "args": {
+      "project_path": "/workspace/sample_es2.isp",
+      "author": "Controls Engineering",
+      "plant_area": "Pump Skid 01"
+    }
+  }
+}
+```
+
+Download the generated PDF through any of three channels:
+- **Workspace File**: Saved at `pdf_path` (e.g. `/workspace/reports/sample_es2_documentation.pdf`) — retrieve binary over pure MCP via `ispsoft_manage_workspace_files` (`action: "download_base64"`), or pass `include_base64: true`.
+- **MCP Binary Resource**: `resources/read` on `ispsoft://projects/sample_es2.isp/documentation.pdf` (`mimeType: "application/pdf"`, `blob: "<base64>"`).
+- **Direct HTTP Download**: `GET /api/projects/pdf?path=/workspace/sample_es2.isp` or `GET /api/projects/download?path=/workspace/reports/sample_es2_documentation.pdf`.

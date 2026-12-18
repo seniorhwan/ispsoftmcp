@@ -8,6 +8,7 @@ import { mapDevice } from './dvpModbus.js';
 import { isDeviceRetained, readDeviceInitFromSource, readRetainConfigFromSource } from './hwConfig.js';
 import { computeContentHash, decodeCodepage } from './limits.js';
 import { DeepStaticProofReport, AdversarialFuzzReport } from './formalVerify.js';
+import { exportProjectDocumentationPdf } from './projectPdfExporter.js';
 import { normalizeVirtualPath, readFileBuffer, writeFileBuffer } from './workspace.js';
 
 // =============================================================================
@@ -337,6 +338,7 @@ export interface CommissioningPackInput {
   fuzz_report?: AdversarialFuzzReport;
   fat_summary?: { passed: number; failed: number; total: number; coverage_pct?: number };
   cause_effect_rows?: Array<{ id: string; cause: string; effect_tag: string; action: string; description?: string }>;
+  include_pdf_dossier?: boolean;
 }
 
 export function generateCommissioningHandoverPack(input: CommissioningPackInput) {
@@ -493,6 +495,22 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
   const certPath = normalizeVirtualPath(`${outDir}/commissioning_certificate.html`);
   writeFileBuffer(certPath, Buffer.from(certHtml, 'utf8'), true);
 
+  // 5b. Software-Rendered Vector PLC Engineering PDF Dossier
+  let pdfDossierPath: string | undefined;
+  let pdfDossierPages: number | undefined;
+  if (input.include_pdf_dossier !== false) {
+    const pdfRes = exportProjectDocumentationPdf({
+      project_path: inv.project_path,
+      output_path: `${outDir}/${inv.project_name}_engineering_dossier.pdf`,
+      author: input.engineer_name || 'Autonomous PLC Engineering Agent',
+      plant_area: input.plant_area || 'General Process',
+      include_static_audit: true,
+      overwrite: true,
+    });
+    pdfDossierPath = pdfRes.pdf_path;
+    pdfDossierPages = pdfRes.page_count;
+  }
+
   // 6. Handover Manifest JSON
   const files = {
     ...tagExports.saved_paths,
@@ -500,6 +518,7 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
     alarm_interlock_matrix: alarmMatrixPath,
     retain_backup_recipe: retainRecipePath,
     commissioning_certificate_html: certPath,
+    ...(pdfDossierPath ? { engineering_dossier_pdf: pdfDossierPath } : {}),
   };
   const manifest = {
     schema_version: '1.0.0',
@@ -513,6 +532,7 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
       physical_io_loops: ioTags.length,
       alarm_and_interlock_rows: ceRows.length + alarmTags.length,
       retained_tags: retainRecipe.retained_tags.length,
+      ...(pdfDossierPages !== undefined ? { pdf_dossier_pages: pdfDossierPages } : {}),
     },
     verification_status: {
       static_proof: proofStatus,

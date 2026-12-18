@@ -33,6 +33,10 @@ Use this skill whenever interacting with `ispsoft-mcp` to inspect, author, simul
    - **NEVER** attempt to bypass human approval, guess permit tokens, or write to physical inputs (`X*`) or safety-critical/E-Stop tags (`EStop`, `Safety`, `Interlock`, `Trip`, `SIS`).
    - For any live Modbus TCP write, follow the exact staged workflow in `references/ot-safety-playbook.md`.
 
+5. **Use Software-Rendered PDF Documentation (Never Hand-Draw Ladder Diagrams)**:
+   - When documenting a PLC program, call `ispsoft_export_project_pdf` (saves `/workspace/reports/<project>_documentation.pdf` and optionally returns `pdf_base64`), read the native MCP binary resource `ispsoft://projects/{name}/documentation.pdf` (`mimeType: "application/pdf"`), or provide the HTTP download URL `/api/projects/pdf?path=/workspace/<project>.isp`.
+   - The server deterministically parses the `.isp` file and renders native vector IEC 61131-3 Ladder Diagrams (rails, contacts, parallel OR branches, coils, instruction boxes), ST/IL/SFC/FBD code, all variables/DUTs/comments/cross-references, HWCONFIG/Modbus maps, and static audit results.
+
 ## On-Demand Reference Playbooks
 
 Read these reference files only when the task needs them:

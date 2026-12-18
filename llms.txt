@@ -1,6 +1,6 @@
 # ispsoft-mcp — Delta ISPSoft Zero-Trust OT MCP Server
 
-> Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH). Exposes 102 PLC authoring, Soft-PLC simulation, formal verification, and human-permit-gated Modbus TCP tools through a 5-tool progressive gateway (~96.12% upfront schema token reduction).
+> Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH). Exposes 103 PLC authoring, Soft-PLC simulation, PDF documentation export, formal verification, and human-permit-gated Modbus TCP tools through a 5-tool progressive gateway (~96% upfront schema token reduction).
 
 ## Protocol & Discovery
 - **MCP Protocol**: Dual-mode `2026-07-28` (`server/discover`, per-request `_meta`) + backward-compatible `initialize` (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`)
@@ -10,7 +10,7 @@
 - **Portable Agent Skill**: `skills/delta-ispsoft-plc/SKILL.md`
 
 ## The 5 Progressive Gateway Tools (Default `tools/list`)
-1. `ispsoft_discover_tools` — Search all 102 underlying PLC tools by keyword/toolset and hydrate JSON schemas on demand.
+1. `ispsoft_discover_tools` — Search all 103 underlying PLC tools by keyword/toolset and hydrate JSON schemas on demand.
 2. `ispsoft_invoke` — Call any underlying PLC tool with field projection (`fields`), pagination (`limit`/`offset`), and compact output.
 3. `ispsoft_run_batch` — Chain multi-step PLC pipelines (`$step` references + `when` guards) in one turn without round-tripping intermediate JSON.
 4. `ispsoft_execute_code` — Run deterministic multi-step engineering loops inside a sandboxed QuickJS WebAssembly runtime.
@@ -24,6 +24,7 @@
 - `ispsoft://reference/special-devices` — Special relays & registers (`M1000+`/`D1000+`, `SM*`/`SR*`)
 - `ispsoft://library/standard-fbs` — 7 verified IEC 61131-3 Function Blocks
 - `ispsoft://projects/{name}/overview` — Structural overview of any `.isp` project
+- `ispsoft://projects/{name}/documentation.pdf` — Software-rendered PDF engineering binder (vector IEC 61131-3 Ladder Diagrams, ST/IL/SFC/FBD code, variables, DUTs, comments, cross-ref, HWCONFIG, Modbus map, static audit) returned as an MCP `application/pdf` binary blob
 
 ## Non-Negotiable Zero-Trust OT Safety Rules
 - **Read-Only by Default**: Live Modbus TCP writes are disabled (`ISPSOFT_LIVE_PLC_WRITES_ENABLED` defaults to `false`).
@@ -37,3 +38,4 @@
 2. Use `ispsoft_discover_tools` with a concise query (e.g. `"simulate diagnostics"`, `"edit ladder"`, `"modbus safety"`) before guessing parameter names.
 3. For multi-step compile -> simulate -> diagnose loops, prefer `ispsoft_run_batch` or `ispsoft_execute_code` to stay fast and low-token.
 4. Always run `ispsoft_static_check_and_compile` and Soft-PLC verification before recommending any field deployment.
+5. To generate a complete downloadable PDF dossier (software-rendered vector Ladder Diagrams, variables, HWCONFIG, Modbus map, audit), invoke `ispsoft_export_project_pdf`, read MCP binary resource `ispsoft://projects/{name}/documentation.pdf`, or fetch `GET /api/projects/pdf?path=/workspace/<project>.isp`.

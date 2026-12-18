@@ -148,7 +148,7 @@ test('OT Safety 01: Privilege separation, workspace escape block & fail-closed s
   const h = await createSafetyHarness('priv');
   try {
     const toolNames = MCP_TOOLS.map((t) => t.name);
-    assert.equal(toolNames.length, 102);
+    assert.equal(toolNames.length, 103);
     assert.ok(toolNames.includes('ispsoft_propose_live_change'));
     assert.ok(toolNames.includes('ispsoft_safety_status'));
     assert.ok(toolNames.includes('ispsoft_export_moc_dossier'));

@@ -25,6 +25,7 @@ import {
   resolveSoftMaxResponseTokens,
   spillPayloadIfOversized,
 } from './tokenOptimizer.js';
+import { generateProjectPdfBuffer } from './projectPdfExporter.js';
 import { listSimulatorSessions, monitorSimulator } from './simulator.js';
 import { getWorkspaceStorageStats, listAllFiles, seedDefaultWorkspace } from './workspace.js';
 
@@ -152,6 +153,7 @@ export function buildServerInstructions(): string {
   return [
     `Zero-Trust OT headless Delta ISPSoft PLC MCP server (${toolCount} underlying PLC tools exposed through 5 progressive gateway tools, ~96% schema token reduction).`,
     'Start with ispsoft_discover_tools to search and hydrate schemas on demand, call ispsoft_invoke (with fields/limit/compact) for single operations, chain compile/simulate/verify loops in one turn via ispsoft_run_batch or ispsoft_execute_code (QuickJS-WASM), and inspect spilled payloads with ispsoft_read_artifact.',
+    'Generate software-rendered PLC PDF dossiers (vector Ladder Diagrams, variables, HWCONFIG, Modbus map, audit) via ispsoft_export_project_pdf or download them directly as binary MCP resources at ispsoft://projects/{name}/documentation.pdf.',
     'Read ispsoft://llms.txt or ispsoft://workspace/files for orientation.',
     'OT SAFETY RULE: Live PLC writes are read-only and deny-by-default. Never attempt to bypass human approval—always create a shadow-twin-verified proposal via ispsoft_propose_live_change and wait for an out-of-band human-signed permit_token before executing any live write.',
   ].join(' ');
@@ -424,7 +426,7 @@ export function listStaticAndDynamicResources() {
     {
       uri: 'ispsoft://llms.txt',
       name: 'Agent-Native Documentation Index (llms.txt)',
-      description: 'Concise machine-readable guide to the 5-tool progressive gateway, 102 PLC tools, Zero-Trust OT safety rules, and common workflows.',
+      description: 'Concise machine-readable guide to the 5-tool progressive gateway, 103 PLC tools, PDF documentation export, Zero-Trust OT safety rules, and common workflows.',
       mimeType: 'text/markdown',
     },
     {
@@ -492,6 +494,12 @@ export function listStaticAndDynamicResources() {
         description: `Allocated and next-free X/Y/M/S/T/C/D device map for ${filePath}.`,
         mimeType: 'application/json',
       });
+      baseResources.push({
+        uri: `ispsoft://projects/${encodedName}/documentation.pdf`,
+        name: `PLC Engineering Documentation PDF: ${relPath}`,
+        description: `Software-rendered PDF dossier (vector IEC 61131-3 Ladder Diagrams, ST/IL/SFC/FBD code, variables, DUTs, comments, cross-ref, HWCONFIG, Modbus map, static audit) for ${filePath}.`,
+        mimeType: 'application/pdf',
+      });
     }
   }
   for (const sim of listSimulatorSessions()) {
@@ -505,7 +513,11 @@ export function listStaticAndDynamicResources() {
   return baseResources;
 }
 
-export function readMcpResource(uri: string): { contents: Array<{ uri: string; mimeType: string; text: string }> } | null {
+export type McpResourceContentItem =
+  | { uri: string; mimeType: string; text: string }
+  | { uri: string; mimeType: string; blob: string };
+
+export function readMcpResource(uri: string): { contents: McpResourceContentItem[] } | null {
   if (uri === 'ispsoft://models') {
     const data = executeMcpTool('ispsoft_list_supported_plc_types', {});
     return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
@@ -547,6 +559,29 @@ export function readMcpResource(uri: string): { contents: Array<{ uri: string; m
   if (uri === 'ispsoft://library/standard-fbs') {
     const data = executeMcpTool('ispsoft_standard_fb_library', { action: 'list' });
     return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] };
+  }
+  const pdfMatch = /^ispsoft:\/\/projects\/([^/]+)\/documentation\.pdf$/.exec(uri);
+  if (pdfMatch) {
+    let fileName: string;
+    try {
+      fileName = decodeURIComponent(pdfMatch[1]);
+    } catch {
+      return null;
+    }
+    try {
+      const generated = generateProjectPdfBuffer(`/workspace/${fileName}`);
+      return {
+        contents: [
+          {
+            uri,
+            mimeType: 'application/pdf',
+            blob: generated.bytes.toString('base64'),
+          },
+        ],
+      };
+    } catch {
+      return null;
+    }
   }
   const projMatch = /^ispsoft:\/\/projects\/([^/]+)\/(overview|bundle|source|hwconfig|device-usage)$/.exec(uri);
   if (projMatch) {
@@ -912,6 +947,12 @@ function handleSingleRpcInner(
               name: 'Project Device Usage Map',
               description: 'Read allocated and next-free X/Y/M/S/T/C/D device usage map for a workspace .isp file',
               mimeType: 'application/json',
+            },
+            {
+              uriTemplate: 'ispsoft://projects/{name}/documentation.pdf',
+              name: 'Project Engineering Documentation PDF',
+              description: 'Download complete software-rendered PLC documentation PDF (vector Ladder Diagrams, variables, HWCONFIG, Modbus map, audit) as a binary MCP blob',
+              mimeType: 'application/pdf',
             },
             {
               uriTemplate: 'ispsoft://simulator/{session_id}/status',
