@@ -173,6 +173,90 @@ for (const file of allRuntimeFiles) {
   }
 }
 
+// Rule 7: Doc & Registry Manifest Parity (version, mcpName, description <= 100 chars, live tool count)
+{
+  const pkg = JSON.parse(readRel('package.json'));
+  const srv = JSON.parse(readRel('server.json'));
+  if (srv.name !== pkg.mcpName) {
+    addViolation('DOC_TOOL_COUNT_PARITY', 'server.json', `server.json#name ("${srv.name}") must equal package.json#mcpName ("${pkg.mcpName}").`);
+  }
+  if (srv.version !== pkg.version) {
+    addViolation('DOC_TOOL_COUNT_PARITY', 'server.json', `server.json#version ("${srv.version}") must equal package.json#version ("${pkg.version}").`);
+  }
+  if (typeof srv.description !== 'string' || srv.description.length > 100 || srv.description.length === 0) {
+    addViolation('DOC_TOOL_COUNT_PARITY', 'server.json', `server.json#description must be 1..100 chars (got ${srv.description?.length ?? 0}).`);
+  }
+  const toolsClean = stripComments(readRel('src/ispsoft/tools.ts'));
+  const arrayStart = toolsClean.indexOf('export const MCP_TOOLS');
+  const arraySlice = arrayStart >= 0 ? toolsClean.slice(arrayStart, toolsClean.indexOf('export function isToolResultError')) : '';
+  const actualToolCount = (arraySlice.match(/\n\s{2}\{\s*\r?\n\s{4}name:\s*'ispsoft_/g) ?? []).length;
+  if (actualToolCount > 0) {
+    const llmsText = readRel('llms.txt');
+    const readmeText = readRel('README.md');
+    for (const [docName, text] of [['llms.txt', llmsText], ['README.md', readmeText]]) {
+      const staleMatches = [...text.matchAll(/\b(\d+)\s+underlying\s+PLC\s+tools\b|\bExposes\s+(\d+)\s+PLC\b/gi)];
+      for (const m of staleMatches) {
+        const cited = Number(m[1] ?? m[2]);
+        if (cited !== actualToolCount) {
+          addViolation(
+            'DOC_TOOL_COUNT_PARITY',
+            docName,
+            `Stale tool count "${cited}" cited in ${docName}; tools.ts defines ${actualToolCount} tools.`,
+          );
+        }
+      }
+    }
+  }
+  const mcpServerClean = stripComments(readRel('src/ispsoft/mcpServer.ts'));
+  if (/94\s+underlying/.test(mcpServerClean)) {
+    addViolation('DOC_TOOL_COUNT_PARITY', 'src/ispsoft/mcpServer.ts', 'Stale hardcoded "94 underlying" tool count found.');
+  }
+}
+
+// Rule 8: Pure-Node PDF Engine & Download Safety Hygiene
+{
+  const pkg = JSON.parse(readRel('package.json'));
+  const deps = Object.keys({ ...(pkg.dependencies ?? {}) });
+  const bannedPdfLibs = deps.filter((d) => /pdfkit|puppeteer|playwright|jspdf|pdf-lib|chromium|wkhtml/i.test(d));
+  if (bannedPdfLibs.length > 0) {
+    addViolation(
+      'PDF_ENGINE_HYGIENE',
+      'package.json',
+      `External PDF/browser dependencies are prohibited in runtime dependencies: ${bannedPdfLibs.join(', ')}.`,
+    );
+  }
+  const pdfWriterClean = stripComments(readRel('src/ispsoft/pdfWriter.ts'));
+  if (!/\bfunction\s+sanitizePdfText\b/.test(pdfWriterClean) || !/\bfunction\s+escapePdfLiteral\b/.test(pdfWriterClean)) {
+    addViolation(
+      'PDF_ENGINE_HYGIENE',
+      'src/ispsoft/pdfWriter.ts',
+      'PdfWriter must retain sanitizePdfText() and escapePdfLiteral() to prevent PDF stream corruption/injection.',
+    );
+  }
+  if (!/\bescapePdfLiteral\s*\(\s*text\s*\)/.test(pdfWriterClean)) {
+    addViolation(
+      'PDF_ENGINE_HYGIENE',
+      'src/ispsoft/pdfWriter.ts',
+      'drawText() must escape every PDF string literal via escapePdfLiteral(text).',
+    );
+  }
+  const serverClean = stripComments(readRel('server.ts'));
+  if (!/X-Content-Type-Options['"]\s*,\s*['"]nosniff['"]/.test(serverClean)) {
+    addViolation(
+      'PDF_ENGINE_HYGIENE',
+      'server.ts',
+      'HTTP file/PDF download routes must emit X-Content-Type-Options: nosniff.',
+    );
+  }
+  if (!/Content-Disposition/.test(serverClean)) {
+    addViolation(
+      'PDF_ENGINE_HYGIENE',
+      'server.ts',
+      'HTTP PDF download routes must set sanitized Content-Disposition header.',
+    );
+  }
+}
+
 if (violations.length > 0) {
   console.error(`\nOT Architecture Boundary Lint FAILED (${violations.length} violation(s)):`);
   for (const v of violations) {
@@ -181,4 +265,4 @@ if (violations.length > 0) {
   process.exit(1);
 }
 
-console.log(`OT Architecture Boundary Lint PASSED (${allRuntimeFiles.length} runtime files verified, 6 invariant rules).`);
+console.log(`OT Architecture Boundary Lint PASSED (${allRuntimeFiles.length} runtime files verified, 8 invariant rules).`);

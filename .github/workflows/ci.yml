@@ -41,6 +41,9 @@ jobs:
       - name: Run full unit, integration & concurrency test suite
         run: npm test
 
+      - name: Run full Trust Pyramid verification harness
+        run: npm run verify
+
       - name: Run 60-second Zero-Trust OT live demo
         run: npm run demo
 

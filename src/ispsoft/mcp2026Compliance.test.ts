@@ -266,6 +266,8 @@ test('Official MCP Registry server.json, package.json mcpName, llms.txt, and Age
     'skills/delta-ispsoft-plc/SKILL.md',
     'skills/delta-ispsoft-plc/references/ot-safety-playbook.md',
     'skills/delta-ispsoft-plc/references/tool-recipes.md',
+    'skills/verify-ispsoft-mcp/SKILL.md',
+    'skills/verify-ispsoft-mcp/references/feature-map.md',
   ];
   for (const rel of docPaths) {
     const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');

@@ -19,6 +19,7 @@ import {
 } from './containers.js';
 import { readDeviceInitFromSource, readRetainConfigFromSource } from './hwConfig.js';
 import { computeContentHash, decodeCodepage } from './limits.js';
+import { netToIl, parseNetworks } from './mpu2il.js';
 import { parseSfcFromPouBody } from './sfcFbd.js';
 import {
   ActuatorFeedbackLoop,
@@ -292,6 +293,7 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
   const pouReadMap = new Map<string, Set<string>>();
   const setDevices = new Map<string, string[]>();
   const rstDevices = new Map<string, string[]>();
+  const outCoilOwners = new Map<string, string[]>();
   const timerOwners = new Map<string, string[]>();
   const counterOwners = new Map<string, string[]>();
   const allReadDevices = new Set<string>();
@@ -312,14 +314,103 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
     if (lang === 'LD') {
       const nets = ldNetworks(pouSec.inner);
       nets.forEach((netText, netIdx) => {
-        const parsed = parseLdNetwork(netText);
         const loc = `${pouName}.Net#${netIdx + 1}`;
-        const ldNodes = [...(parsed.root_nodes ?? []), ...(parsed.outlink_nodes ?? [])];
-        for (const node of ldNodes) {
-          const rec = node.fields;
-          const dev = String(rec.DEV_NAME ?? rec.dev_name ?? rec.OPERAND ?? '').trim().toUpperCase();
-          const op = String(rec.SYMB ?? rec.OPCODE ?? rec.TYPE ?? '').trim().toUpperCase();
-          if (dev) {
+        let decodedIl: Array<[string, string[]]> | null = null;
+        try {
+          const wrapped = `<NETWORK_START>\n${netText}\n<NETWORK_END>`;
+          const parsedNets = parseNetworks(wrapped);
+          if (parsedNets.length === 1) {
+            decodedIl = netToIl(parsedNets[0]);
+          }
+        } catch {
+          decodedIl = null;
+        }
+
+        const recordOutWrite = (op: string, dev: string) => {
+          writes.add(dev);
+          if (op === 'OUT') {
+            outCoilOwners.set(dev, [...(outCoilOwners.get(dev) ?? []), loc]);
+          } else if (op === 'SET') {
+            setDevices.set(dev, [...(setDevices.get(dev) ?? []), loc]);
+          } else if (op === 'RST') {
+            rstDevices.set(dev, [...(rstDevices.get(dev) ?? []), loc]);
+          }
+          if (/^X\d+/i.test(dev)) {
+            pushFinding({
+              rule: 'WRITE_TO_PHYSICAL_INPUT',
+              severity: 'CRITICAL',
+              pou: pouName,
+              location: loc,
+              symbol: dev,
+              message: `Illegal write (${op}) to physical input ${dev} in ${loc}. Physical inputs X* are read-only hardware images.`,
+              remediation: `Change the output coil from ${dev} to an internal relay M* or output Y*.`,
+            });
+          }
+        };
+
+        if (decodedIl && decodedIl.length > 0) {
+          for (const [rawOp, rawOps] of decodedIl) {
+            const op = rawOp.trim().toUpperCase();
+            const ops = rawOps.map((o) => o.trim().toUpperCase()).filter(Boolean);
+            for (const o of ops) {
+              checkOctalToken(o, pouName, loc);
+              if (/^D(\d+)$/.test(o) && parseInt(o.slice(1), 10) > maxD) {
+                pushFinding({
+                  rule: 'HARDWARE_RANGE_OVERFLOW',
+                  severity: 'CRITICAL',
+                  pou: pouName,
+                  location: loc,
+                  symbol: o,
+                  message: `LD operand ${o} exceeds ${canonical} max register D${maxD}.`,
+                  remediation: `Replace ${o} with a register within D0..D${maxD}.`,
+                });
+              }
+            }
+            const firstDev = ops[0] ?? '';
+            if (op === 'OUT' || op === 'SET' || op === 'RST' || op === 'PLS' || op === 'PLF') {
+              if (firstDev) recordOutWrite(op, firstDev);
+            } else if (op === 'TMR' && /^T\d+$/.test(firstDev)) {
+              timerOwners.set(firstDev, [...(timerOwners.get(firstDev) ?? []), loc]);
+              writes.add(firstDev);
+            } else if (op === 'CNT' && /^C\d+$/.test(firstDev)) {
+              counterOwners.set(firstDev, [...(counterOwners.get(firstDev) ?? []), loc]);
+              writes.add(firstDev);
+            } else if (
+              /^(MOV|ADD|SUB|MUL|DIV|INC|DEC|DMOV|DADD|DSUB|DMUL|DDIV|DEADD|DESUB|DEMUL|DEDIV|FLT|INT|BMOV|FMOV)$/.test(op) &&
+              ops.length >= 1
+            ) {
+              const dest = ops[ops.length - 1];
+              if (/^[YMDSCT]\d+$/i.test(dest)) writes.add(dest);
+              for (const src of ops.slice(0, ops.length - 1)) {
+                if (/^[XYMDSCT]\d+$/i.test(src)) reads.add(src);
+              }
+              if (/^D(MOV|ADD|SUB|MUL|DIV|EADD|ESUB|EMUL|EDIV)$/.test(op)) {
+                const dm = /^D(\d+)$/.exec(dest);
+                if (dm) {
+                  dAllocations.push({
+                    symbol: `${pouName}:${op}:${dest}`,
+                    pou: pouName,
+                    startD: parseInt(dm[1], 10),
+                    words: 2,
+                    dataType: 'DINT',
+                  });
+                }
+              }
+            } else {
+              for (const o of ops) {
+                if (/^(?:SM|SR|HC|X|Y|M|S|T|C|D)\d+/.test(o)) reads.add(o);
+              }
+            }
+          }
+        } else {
+          // Fallback for exotic/unparseable LD networks
+          const parsed = parseLdNetwork(netText);
+          const ldNodes = [...(parsed.root_nodes ?? []), ...(parsed.outlink_nodes ?? [])];
+          for (const node of ldNodes) {
+            const rec = node.fields;
+            const dev = String(rec.DEV_NAME ?? rec.dev_name ?? rec.OPERAND ?? '').trim().toUpperCase();
+            const op = String(rec.SYMB ?? rec.OPCODE ?? rec.TYPE ?? '').trim().toUpperCase();
+            if (!dev) continue;
             checkOctalToken(dev, pouName, loc);
             if (/^D(\d+)$/.test(dev) && parseInt(dev.slice(1), 10) > maxD) {
               pushFinding({
@@ -333,44 +424,19 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
               });
             }
             if (op === 'OUT' || op === 'SET' || op === 'RST' || op === 'COIL') {
+              recordOutWrite(op === 'COIL' ? 'OUT' : op, dev);
+            } else if (op === 'TMR' && /^T\d+$/.test(dev)) {
+              timerOwners.set(dev, [...(timerOwners.get(dev) ?? []), loc]);
               writes.add(dev);
-              if (op === 'SET') {
-                setDevices.set(dev, [...(setDevices.get(dev) ?? []), loc]);
-              }
-              if (op === 'RST') {
-                rstDevices.set(dev, [...(rstDevices.get(dev) ?? []), loc]);
-              }
-              if (/^X\d+/i.test(dev)) {
-                pushFinding({
-                  rule: 'WRITE_TO_PHYSICAL_INPUT',
-                  severity: 'CRITICAL',
-                  pou: pouName,
-                  location: loc,
-                  symbol: dev,
-                  message: `Illegal write (${op}) to physical input ${dev} in ${loc}. Physical inputs X* are read-only hardware images.`,
-                  remediation: `Change the output coil from ${dev} to an internal relay M* or output Y*.`,
-                });
-              }
-            } else if (op === 'TMR' || /^T\d+$/.test(dev)) {
-              if (op === 'TMR' && /^T\d+$/.test(dev)) {
-                timerOwners.set(dev, [...(timerOwners.get(dev) ?? []), loc]);
-                writes.add(dev);
-              } else {
-                reads.add(dev);
-              }
-            } else if (op === 'CNT' || /^C\d+$/.test(dev)) {
-              if (op === 'CNT' && /^C\d+$/.test(dev)) {
-                counterOwners.set(dev, [...(counterOwners.get(dev) ?? []), loc]);
-                writes.add(dev);
-              } else {
-                reads.add(dev);
-              }
+            } else if (op === 'CNT' && /^C\d+$/.test(dev)) {
+              counterOwners.set(dev, [...(counterOwners.get(dev) ?? []), loc]);
+              writes.add(dev);
             } else {
               reads.add(dev);
             }
           }
         }
-        // Also scan raw DEV_NAME= lines for 32-bit D-instructions & TMR/CNT collisions
+        // Also scan raw DEV_NAME= lines for octal legality
         const rawDevs = [...netText.matchAll(/^DEV_NAME=([^\r\n]+)/gm)].map((m) => m[1].trim().toUpperCase());
         for (const d of rawDevs) checkOctalToken(d, pouName, loc);
       });
@@ -415,6 +481,7 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
           const op1 = parts[1].toUpperCase();
           if (['OUT', 'SET', 'RST'].includes(op)) {
             writes.add(op1);
+            if (op === 'OUT') outCoilOwners.set(op1, [...(outCoilOwners.get(op1) ?? []), `${pouName}.IL`]);
             if (op === 'SET') setDevices.set(op1, [...(setDevices.get(op1) ?? []), `${pouName}.IL`]);
             if (op === 'RST') rstDevices.set(op1, [...(rstDevices.get(op1) ?? []), `${pouName}.IL`]);
             if (/^X\d+/i.test(op1)) {
@@ -585,6 +652,21 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
         symbol: cDev,
         message: `Counter ${cDev} is driven by ${locs.length} separate CNT instructions (${locs.join(', ')}).`,
         remediation: `Assign a unique counter ID to each CNT instruction.`,
+      });
+    }
+  }
+
+  // Check Double-Coil Contention across LD & IL OUT coils
+  for (const [dev, locs] of outCoilOwners.entries()) {
+    if (locs.length > 1) {
+      pushFinding({
+        rule: 'DOUBLE_COIL',
+        severity: 'CRITICAL',
+        pou: locs[0].split('.')[0] || 'MULTIPLE',
+        location: locs.join(', '),
+        symbol: dev,
+        message: `Double-coil conflict: output ${dev} is driven by ${locs.length} separate OUT coils (${locs.join(', ')}); last rung wins each scan.`,
+        remediation: `Combine parallel conditions into a single OUT ${dev} rung or use SET/RST latching.`,
       });
     }
   }

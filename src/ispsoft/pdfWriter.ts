@@ -125,7 +125,7 @@ export function estimateTextWidth(text: string, font: PdfFontId, size: number): 
   if (font === 'F3' || font === 'F4') {
     return clean.length * size * 0.6;
   }
-  const scale = font === 'F2' ? 1.05 : 1.0;
+  const scale = font === 'F2' ? 1.12 : 1.0;
   let units = 0;
   for (let i = 0; i < clean.length; i++) {
     const ch = clean[i];
@@ -156,14 +156,36 @@ export function wrapTextLines(text: string, font: PdfFontId, size: number, maxWi
       if (estimateTextWidth(candidate, font, size) <= safeWidth) {
         current = candidate;
       } else if (!current) {
-        // Hard-wrap long identifier/token
+        // Prefer breaking long identifiers cleanly on _, /, -, . before hard-splitting chars
+        const parts = word.split(/(?<=[_\-/.])/);
         let chunk = '';
-        for (const ch of word) {
-          if (estimateTextWidth(chunk + ch, font, size) > safeWidth && chunk) {
+        for (const part of parts) {
+          if (estimateTextWidth(chunk + part, font, size) <= safeWidth) {
+            chunk += part;
+          } else if (chunk) {
             lines.push(chunk);
-            chunk = ch;
+            if (estimateTextWidth(part, font, size) <= safeWidth) {
+              chunk = part;
+            } else {
+              chunk = '';
+              for (const ch of part) {
+                if (estimateTextWidth(chunk + ch, font, size) > safeWidth && chunk) {
+                  lines.push(chunk);
+                  chunk = ch;
+                } else {
+                  chunk += ch;
+                }
+              }
+            }
           } else {
-            chunk += ch;
+            for (const ch of part) {
+              if (estimateTextWidth(chunk + ch, font, size) > safeWidth && chunk) {
+                lines.push(chunk);
+                chunk = ch;
+              } else {
+                chunk += ch;
+              }
+            }
           }
         }
         current = chunk;
@@ -172,13 +194,33 @@ export function wrapTextLines(text: string, font: PdfFontId, size: number, maxWi
         if (estimateTextWidth(word, font, size) <= safeWidth) {
           current = word;
         } else {
+          const parts = word.split(/(?<=[_\-/.])/);
           let chunk = '';
-          for (const ch of word) {
-            if (estimateTextWidth(chunk + ch, font, size) > safeWidth && chunk) {
+          for (const part of parts) {
+            if (estimateTextWidth(chunk + part, font, size) <= safeWidth) {
+              chunk += part;
+            } else if (chunk) {
               lines.push(chunk);
-              chunk = ch;
+              chunk = estimateTextWidth(part, font, size) <= safeWidth ? part : '';
+              if (!chunk) {
+                for (const ch of part) {
+                  if (estimateTextWidth(chunk + ch, font, size) > safeWidth && chunk) {
+                    lines.push(chunk);
+                    chunk = ch;
+                  } else {
+                    chunk += ch;
+                  }
+                }
+              }
             } else {
-              chunk += ch;
+              for (const ch of part) {
+                if (estimateTextWidth(chunk + ch, font, size) > safeWidth && chunk) {
+                  lines.push(chunk);
+                  chunk = ch;
+                } else {
+                  chunk += ch;
+                }
+              }
             }
           }
           current = chunk;
@@ -509,10 +551,13 @@ export class PdfWriter {
           stroke: PDF_COLORS.border,
           lineWidth: 0.4,
         });
-        const labelW = Math.min(105, colW * 0.42);
-        this.drawText(pair[0], x + 5, y + 4.8, { font: 'F2', size: 8, color: PDF_COLORS.muted });
-        const valLines = wrapTextLines(pair[1], 'F3', 8, colW - labelW - 10, 1);
-        this.drawText(valLines[0] ?? '', x + labelW, y + 4.8, { font: 'F3', size: 8, color: PDF_COLORS.ink });
+        const labelW = Math.min(116, colW * 0.45);
+        const labelText = wrapTextLines(pair[0], 'F2', 7.6, labelW - 10, 1)[0] ?? pair[0];
+        this.drawText(labelText, x + 5, y + 5, { font: 'F2', size: 7.6, color: PDF_COLORS.muted });
+        const valAvailW = colW - labelW - 8;
+        const valSize = estimateTextWidth(pair[1], 'F3', 7.6) <= valAvailW ? 7.6 : 6.7;
+        const valLines = wrapTextLines(pair[1], 'F3', valSize, valAvailW, 1);
+        this.drawText(valLines[0] ?? '', x + labelW, y + 5.2, { font: 'F3', size: valSize, color: PDF_COLORS.ink });
       }
       this.cursorY = y + rowH;
     }
@@ -553,12 +598,15 @@ export class PdfWriter {
         lineWidth: 0.5,
       });
       for (const col of columns) {
+        const maxHdrW = Math.max(12, col.width - 6);
+        const hdrSize = estimateTextWidth(col.header, 'F2', fontSize) <= maxHdrW ? fontSize : Math.max(6.2, fontSize - 0.8);
+        const hdrText = wrapTextLines(col.header, 'F2', hdrSize, maxHdrW, 1)[0] ?? col.header;
         if (col.align === 'right') {
-          this.drawTextRight(col.header, x + col.width - 4, y + 5, { font: 'F2', size: fontSize, color: PDF_COLORS.white });
+          this.drawTextRight(hdrText, x + col.width - 4, y + 5, { font: 'F2', size: hdrSize, color: PDF_COLORS.white });
         } else if (col.align === 'center') {
-          this.drawTextCentered(col.header, x + col.width / 2, y + 5, { font: 'F2', size: fontSize, color: PDF_COLORS.white });
+          this.drawTextCentered(hdrText, x + col.width / 2, y + 5, { font: 'F2', size: hdrSize, color: PDF_COLORS.white });
         } else {
-          this.drawText(col.header, x + 4, y + 5, { font: 'F2', size: fontSize, color: PDF_COLORS.white });
+          this.drawText(hdrText, x + 4, y + 5, { font: 'F2', size: hdrSize, color: PDF_COLORS.white });
         }
         x += col.width;
       }

@@ -218,7 +218,7 @@ function extractRungComment(rawNetworkText: string): string {
   return m[1]
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter(Boolean)
+    .filter((l) => l.length > 0 && !l.startsWith('META_IL='))
     .join(' ');
 }
 
@@ -311,12 +311,13 @@ function drawContactSymbol(
   const cx = x + cellW / 2;
   const barHalfH = 7;
 
-  // Device/operand label above symbol
-  const topLabel = wrapTextLines(node.operandLabel, 'F4', 7.4, cellW - 4, 1)[0] ?? node.operandLabel;
+  // Device/operand label above symbol (avoid duplicating full expression on CMP boxes)
+  const rawTopLabel = node.contactType === 'CMP' ? 'CMP' : node.operandLabel;
+  const topLabel = wrapTextLines(rawTopLabel, node.contactType === 'CMP' ? 'F2' : 'F4', node.contactType === 'CMP' ? 6.6 : 7.4, cellW - 4, 1)[0] ?? rawTopLabel;
   pdf.drawTextCentered(topLabel, cx, wireY - 17, {
-    font: 'F4',
-    size: 7.4,
-    color: PDF_COLORS.navy,
+    font: node.contactType === 'CMP' ? 'F2' : 'F4',
+    size: node.contactType === 'CMP' ? 6.6 : 7.4,
+    color: node.contactType === 'CMP' ? PDF_COLORS.muted : PDF_COLORS.navy,
   });
 
   if (node.contactType === 'CMP') {

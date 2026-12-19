@@ -31,6 +31,7 @@ import {
   PdfTableColumn,
   PdfWriter,
   RgbColor,
+  estimateTextWidth,
   wrapTextLines,
 } from './pdfWriter.js';
 import { getOtSafetyStatusSnapshot } from './safety/gate.js';
@@ -146,6 +147,16 @@ function strVal(v: unknown, fallback = ''): string {
   return String(v);
 }
 
+/**
+ * Strip ISPSoft internal address-binding metadata (`[@D200@]`, `[@X0@]`) from initial value cells
+ * so engineering tables display only the actual startup value (or '-' when none).
+ */
+function cleanInitialValue(raw: unknown): string {
+  if (raw === null || raw === undefined) return '-';
+  const cleaned = String(raw).replace(/\[@[^\]]+@\]/g, '').trim();
+  return cleaned || '-';
+}
+
 function verdictStyle(verdict: string): { bg: RgbColor; fg: RgbColor; border: RgbColor } {
   if (verdict === 'PROVEN_CLEAN') {
     return { bg: PDF_COLORS.emeraldBg, fg: PDF_COLORS.emerald, border: PDF_COLORS.emerald };
@@ -192,11 +203,16 @@ function renderCoverPage(
     size: 9.5,
     color: PDF_COLORS.border,
   });
-  const titleLines = wrapTextLines(info.docTitle, 'F2', 20, CONTENT_WIDTH - 36, 2);
-  let ty = 80;
+  const titleMaxW = CONTENT_WIDTH - 36;
+  let titleSize = 20;
+  while (titleSize > 15 && estimateTextWidth(info.docTitle, 'F2', titleSize) > titleMaxW) {
+    titleSize -= 1;
+  }
+  const titleLines = wrapTextLines(info.docTitle, 'F2', titleSize, titleMaxW, 2);
+  let ty = titleLines.length > 1 ? 76 : 86;
   for (const line of titleLines) {
-    pdf.drawText(line, MARGIN_X + 18, ty, { font: 'F2', size: 20, color: PDF_COLORS.white });
-    ty += 24;
+    pdf.drawText(line, MARGIN_X + 18, ty, { font: 'F2', size: titleSize, color: PDF_COLORS.white });
+    ty += titleSize + 4;
   }
   pdf.drawText(
     `Controller: ${info.model} (${info.family} Series)  |  Native IEC 61131-3 Vector Schematics & Engineering Reference`,
@@ -621,7 +637,7 @@ export function generateProjectPdfBuffer(
             strVal(v.class, 'VAR'),
             strVal(v.type, 'BOOL'),
             strVal(v.address, '-'),
-            strVal(v.initial_value, '-'),
+            cleanInitialValue(v.initial_value),
             strVal(v.comment, ''),
           ]),
           { fontSize: 7.4 },
@@ -735,7 +751,7 @@ export function generateProjectPdfBuffer(
         strVal(v.class, 'VAR_GLOBAL'),
         strVal(v.type, 'BOOL'),
         strVal(v.address, '-'),
-        strVal(v.initial_value, '-'),
+        cleanInitialValue(v.initial_value),
         strVal(v.comment, ''),
       ]),
       { emptyMessage: 'No Global Variables declared in project.' },
@@ -849,12 +865,12 @@ export function generateProjectPdfBuffer(
     pdf.drawSubHeader('Serial COM Port Configuration', { badge: `${hw.serial_ports.length} PORT(S)` });
     pdf.drawTable(
       makeColumns([
-        { header: 'Port', weight: 12, font: 'F4' },
+        { header: 'Port', weight: 11, font: 'F4' },
         { header: 'Baud Rate', weight: 15, align: 'right', font: 'F3' },
-        { header: 'Format', weight: 15, align: 'center', font: 'F3' },
+        { header: 'Format', weight: 14, align: 'center', font: 'F3' },
         { header: 'Protocol', weight: 26, font: 'F2' },
         { header: 'Station ID', weight: 14, align: 'center', font: 'F3' },
-        { header: 'Timeout (ms)', weight: 18, align: 'right', font: 'F3' },
+        { header: 'Timeout (ms)', weight: 20, align: 'right', font: 'F3' },
       ]),
       hw.serial_ports.map((sp) => [
         sp.port,
@@ -960,15 +976,15 @@ export function generateProjectPdfBuffer(
     });
     pdf.drawTable(
       makeColumns([
-        { header: 'Device', weight: 9, font: 'F4' },
-        { header: 'Tag Name', weight: 17, font: 'F2' },
-        { header: 'Type', weight: 7, align: 'center', font: 'F3' },
-        { header: 'Dir', weight: 8, align: 'center', font: 'F3' },
-        { header: 'Acc', weight: 6, align: 'center', font: 'F3' },
-        { header: 'Ret', weight: 5, align: 'center' },
-        { header: 'FC', weight: 6, align: 'center', font: 'F3' },
-        { header: 'PDU Hex', weight: 10, align: 'center', font: 'F3' },
-        { header: '1-Based', weight: 10, align: 'center', font: 'F3' },
+        { header: 'Device', weight: 8, font: 'F4' },
+        { header: 'Tag Name', weight: 18, font: 'F2' },
+        { header: 'Type', weight: 6.5, align: 'center', font: 'F3' },
+        { header: 'Dir', weight: 11, align: 'center', font: 'F3' },
+        { header: 'Acc', weight: 5.5, align: 'center', font: 'F3' },
+        { header: 'Ret', weight: 4.5, align: 'center' },
+        { header: 'FC', weight: 5.5, align: 'center', font: 'F3' },
+        { header: 'PDU Hex', weight: 9.5, align: 'center', font: 'F3' },
+        { header: '1-Based', weight: 9.5, align: 'center', font: 'F3' },
         { header: 'Description', weight: 22 },
       ]),
       mappedModbusTags.map((t) => [
@@ -1022,12 +1038,12 @@ export function generateProjectPdfBuffer(
 
       pdf.drawTable(
         makeColumns([
-          { header: 'ID', weight: 11, font: 'F3' },
-          { header: 'Severity', weight: 10, align: 'center', font: 'F2' },
-          { header: 'Rule', weight: 18, font: 'F3' },
+          { header: 'ID', weight: 9.5, font: 'F3' },
+          { header: 'Severity', weight: 9.5, align: 'center', font: 'F2' },
+          { header: 'Rule', weight: 23, font: 'F3' },
           { header: 'POU / Loc', weight: 15, font: 'F3' },
-          { header: 'Symbol', weight: 10, font: 'F4' },
-          { header: 'Finding & Remediation', weight: 36 },
+          { header: 'Symbol', weight: 8, font: 'F4' },
+          { header: 'Finding & Remediation', weight: 35 },
         ]),
         staticProof.findings.map((f) => [
           f.id,
@@ -1058,7 +1074,7 @@ export function generateProjectPdfBuffer(
     });
     pdf.drawKeyValueGrid(
       [
-        ['Safety Architecture', 'NAMUR NE 178 VoR + IEC 61511 + IEC 62443-3-3'],
+        ['Safety Architecture', 'NAMUR NE 178 / IEC 61511 / 62443'],
         ['Effective Write Mode', strVal(safety.effective_live_write_mode, 'READ_ONLY_DEFAULT')],
         ['Live PLC Writes Env', safety.live_writes_env_enabled ? 'ENABLED' : 'DISABLED (Safe Default)'],
         ['Emergency Kill-Switch', ks.active ? `FROZEN (${strVal(ks.reason, 'Active')})` : 'DISARMED (Ready)'],
